@@ -157,6 +157,10 @@ PATCHSTORAGE_TARGET_ID=os.environ.get('PATCHSTORAGE_TARGET_ID', 5037)
 # Pedalboards on Patchstorage live on the "pi-Stomp" platform; an optional tag narrows the list further
 PATCHSTORAGE_PEDALBOARD_PLATFORM_ID=os.environ.get('PATCHSTORAGE_PEDALBOARD_PLATFORM_ID', 12520)  # "pi-stomp"
 PATCHSTORAGE_PEDALBOARD_TAG_ID=os.environ.get('PATCHSTORAGE_PEDALBOARD_TAG_ID', '')
+# Sharing pedalboards: login token (never the password) is kept here, mode 0600
+PATCHSTORAGE_AUTH_FILE=os.environ.get('PATCHSTORAGE_AUTH_FILE', join(DATA_DIR, 'patchstorage-auth.json'))
+PATCHSTORAGE_SHARE_CATEGORY_ID=os.environ.get('PATCHSTORAGE_SHARE_CATEGORY_ID', 372)  # "Sound"
+PATCHSTORAGE_SHARE_DEFAULT_TAGS=os.environ.get('PATCHSTORAGE_SHARE_DEFAULT_TAGS', 'pedalboard, pi-stomp')
 BLOKAS_ENABLED=bool(int(os.environ.get('BLOKAS_ENABLED', True)))
 
 # Tone3000 (T3K) browse/download entry points in the plugin file selectors. The feature also
