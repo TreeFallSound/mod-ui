@@ -132,6 +132,10 @@ class TestIndexTemplateKeepsTheSeamOffDevices(unittest.TestCase):
             'blokas_enabled': blokas,
             'factory_pedalboards': False,
             'codec_truebypass': 'false',
+            # index.html also interpolates these into `if (!{{...}})`, so an empty string
+            # renders `if (!)`, which is a syntax error. The page derives its own JS
+            # globals from them, so these are the template forms, not the JS ones.
+            'patchstorage_enabled': False,
             'preferences': '{}',
             'favorites': '[]',
             'addressing_pages': '[]',
