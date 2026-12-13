@@ -301,6 +301,8 @@ $('document').ready(function() {
         $('#mod-cloud-plugins').hide()
         $('#mod-settings').hide()
         $('#mod-report').hide()
+        // The JACK period is set by /etc/default/jack, not from the browser
+        $('#mod-buffersize').hide()
         $('#mod-status').hide()
         $('#mod-update').hide()
         $('#blokas-update').hide()
