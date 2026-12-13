@@ -3284,9 +3284,12 @@ application = web.Application(
             (r"/([a-z0-9]+\.html)$", TemplateHandler),
             (r"/(allguis|sdk|settings)$", TemplateHandler),
             (r"/load_template/([a-z_]+\.html)$", TemplateLoader),
-            # This route must come before the catch-all below. The islands
-            # need a different cache policy. See IslandStaticFileHandler.
+            # These routes must come before the catch-all below. The islands
+            # and the Tone3000 client load their own files with import() and
+            # no "?v=" query, so they need a cache policy that revalidates.
+            # See IslandStaticFileHandler.
             (r"/js/app/(.*)", IslandStaticFileHandler, {"path": os.path.join(HTML_DIR, "js", "app")}),
+            (r"/js/lib/t3k/(.*)", IslandStaticFileHandler, {"path": os.path.join(HTML_DIR, "js", "lib", "t3k")}),
             (r"/js/templates.js$", BulkTemplateLoader),
 
             (r"/websocket/?$", ServerWebSocket),
