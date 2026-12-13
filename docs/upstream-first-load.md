@@ -67,5 +67,9 @@ attribute. Chrome's `longtask` observer over the same window catches the blockin
 
 ## Not fixed here
 
-`adapt()` itself is not the cost (0 ms of samples). Of what is left after these two
-fixes, see the profile in the commit that follows this note.
+`adapt()` itself is not the cost (0 ms of samples). After these two fixes a load still
+spends ~736 ms between `loading_end` and the board being interactive, but none of it is
+blocking work: ~320 ms is plugin GUIs arriving, ~148 ms is the 200 ms poll interval in
+`callAdaptLater`, and ~268 ms is the loading overlay's 250 ms fade. See
+[`docs/first-load.md`](first-load.md) for the phase-by-phase evidence and how to measure
+it.
