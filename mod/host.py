@@ -1663,7 +1663,7 @@ class Host(object):
                 self.web_data_ready_time = ioloop.time()
                 self.msg_callback("data_ready %i" % self.web_data_ready_counter)
                 # If msg_callback self-acknowledged (all clients were skipped), web_data_ready_ok
-                # is already True and no timer is needed. Otherwise, set a 50ms fallback so a
+                # is already True and no timer is needed. Otherwise, set a 150ms fallback so a
                 # backgrounded Chrome tab (that hasn't sent client_hidden yet) can't stall mod-host
                 # indefinitely — Chrome's JS throttles setTimeout to ~1s when backgrounded.
                 if not self.web_data_ready_ok and self.last_data_finish_handle is None:
