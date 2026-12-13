@@ -649,6 +649,13 @@ $('document').ready(function() {
             // Wire arrive listener + addPlugin for one buffered entry.
             // Named function avoids loop-closure variable capture bug.
             function schedulePluginAdd(pluginData, p) {
+                if (pluginData == null) {
+                    // EffectBulk skips a plugin it cannot load, so a missing entry here
+                    // means the plugin is not installed. Skip it like the per-plugin
+                    // path does, rather than throwing and losing the rest of the load.
+                    console.log("Missing plugin:", p.uri)
+                    return
+                }
                 resolveControlPortGroups(pluginData)
                 var instancekey = '[mod-instance="' + p.instance + '"]'
                 if (!$(instancekey).length) {
@@ -701,7 +708,12 @@ $('document').ready(function() {
                     finishLoading(bulkResult, snapResp)
                 }
                 desktop.getPluginsData(uriSet, function (result) {
-                    bulkResult = result
+                    bulkResult = result || {}
+                    checkBothDone()
+                }, function () {
+                    // The bulk request failed outright: keep the board load going with
+                    // no plugin data. Each missing plugin is skipped in schedulePluginAdd.
+                    bulkResult = {}
                     checkBothDone()
                 })
                 $.ajax({

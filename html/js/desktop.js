@@ -790,13 +790,14 @@ function Desktop(elements) {
     this.sfzBuilderBox = self.makeSfzBuilderBox(elements.sfzBuilderBox,
                                                 elements.sfzBuilderBoxTrigger)
 
-    this.getPluginsData = function (uris, callback) {
+    this.getPluginsData = function (uris, callback, errorCallback) {
         $.ajax({
             url: '/effect/bulk/',
             type: 'POST',
             contentType: 'application/json',
             data: JSON.stringify(uris),
             success: callback,
+            error: errorCallback,
             cache: false,
             dataType: 'json'
         })
@@ -871,7 +872,13 @@ function Desktop(elements) {
             }
         }
 
-        this.getPluginsData(uris, installMissing)
+        this.getPluginsData(uris, installMissing, function () {
+            // Without the bulk answer we cannot tell which plugins are installed. Do
+            // not guess (that would install everything); report it and let the user
+            // decide whether to load the board anyway.
+            error = true
+            finalCallback()
+        })
     },
 
     this.loadRemotePedalboard = function (pedalboard_id) {
