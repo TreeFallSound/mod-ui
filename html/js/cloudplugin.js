@@ -389,7 +389,7 @@ JqueryClass('cloudPluginBox', {
         {
             var lplugins = {}
 
-            var ret = desktop.pluginIndexer.search(query.text)
+            var ret = desktop.searchPluginIndexer(query.text)
             for (var i in ret) {
                 var uri = ret[i].ref
                 var pluginData = self.data('pluginsData')[uri]
@@ -526,7 +526,7 @@ JqueryClass('cloudPluginBox', {
         {
             var lplugins = []
 
-            var ret = desktop.pluginIndexer.search(query.text)
+            var ret = desktop.searchPluginIndexer(query.text)
             for (var i in ret) {
                 var uri = ret[i].ref
                 var pluginData = self.data('pluginsData')[uri]

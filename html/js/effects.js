@@ -223,7 +223,7 @@ JqueryClass('effectBox', {
             var allplugins = desktop.pluginIndexerData
             var plugins    = []
 
-            var ret = desktop.pluginIndexer.search(term)
+            var ret = desktop.searchPluginIndexer(term)
             for (var i in ret) {
                 var uri = ret[i].ref
                 plugins.push(allplugins[uri])

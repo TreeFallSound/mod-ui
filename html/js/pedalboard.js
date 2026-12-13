@@ -843,7 +843,11 @@ JqueryClass('pedalboard', {
                         var output = $('[mod-port="/graph/' + source + '"]')
                         var  input = $('[mod-port="/graph/' + target + '"]')
 
-                        self.pedalboard('connect', output.find('[mod-role=output-jack]'), input)
+                        // skipModified: this is the load, not a re-route. Without it the
+                        // abort branch inside connect() (input already taken) calls
+                        // disconnect(), which posted a teleport map per cable. The load
+                        // posts once from finishTeleportLoad instead.
+                        self.pedalboard('connect', output.find('[mod-role=output-jack]'), input, true)
                     })
                     connect()
                 })
@@ -3280,7 +3284,7 @@ JqueryClass('pedalboard', {
     // Everything that changes a teleport ends here: prune names, drop dead boxes, redraw,
     // and post the map so it reaches the next save. Marking the board modified is the
     // caller's job.
-    teleportsChanged: function (jacks) {
+    teleportsChanged: function (jacks, skipPost) {
         var self = $(this)
         var i
 
@@ -3293,7 +3297,7 @@ JqueryClass('pedalboard', {
         // about. The teardown flag saves pointless writes; the generation is what makes a
         // late one harmless.
         var gen = self.data('teleportGen')
-        if (! self.data('teleportsTeardown') && gen !== null && gen !== undefined) {
+        if (! skipPost && ! self.data('teleportsTeardown') && gen !== null && gen !== undefined) {
             $.ajax({
                 url: '/pedalboard/teleports/',
                 type: 'POST',
@@ -3381,6 +3385,26 @@ JqueryClass('pedalboard', {
         var self = $(this)
         self.data('pendingTeleports', {})
         self.pedalboard('pruneTeleportNames')
+
+        // The one post for a whole load. While the board was arriving, every connect()
+        // whose input was already taken went through disconnect(), and each of those
+        // suppressed its own post (see disconnect). What is left to tell the server is the
+        // finished map: names pruned against the cables that actually exist now. Posting
+        // it here instead of once per cable is also what makes the map correct rather
+        // than a snapshot of a half-built board.
+        var gen = self.data('teleportGen')
+        if (! self.data('teleportsTeardown') && gen !== null && gen !== undefined) {
+            $.ajax({
+                url: '/pedalboard/teleports/',
+                type: 'POST',
+                data: {
+                    teleports: JSON.stringify(self.pedalboard('serialiseTeleports')),
+                    gen: gen,
+                },
+                cache: false,
+                dataType: 'json',
+            })
+        }
     },
 
     // Applies a name the user typed. Empty removes the teleport from this output's cables.
@@ -4321,7 +4345,7 @@ JqueryClass('pedalboard', {
 
         // If output is already connected to this input through another jack, abort connection
         if (self.pedalboard('connected', output, input)) {
-            self.pedalboard('disconnect', jack)
+            self.pedalboard('disconnect', jack, skipModified)
             output.addClass('output-connected')
             output.removeClass('output-disconnected')
             output.removeClass('output-connecting')
@@ -4330,7 +4354,7 @@ JqueryClass('pedalboard', {
 
         // Can only ports if they are the same type
         if (input.data('portType') != output.data('portType')) {
-            return self.pedalboard('disconnect', jack)
+            return self.pedalboard('disconnect', jack, skipModified)
         }
 
         // Everything ok, let's do the connection
@@ -4388,7 +4412,7 @@ JqueryClass('pedalboard', {
     // Disconnect this jack
     // This will undo the connection made by this jack, if any,
     // destroy the jack and spawn a new one if necessary
-    disconnect: function (jack) {
+    disconnect: function (jack, skipModified) {
         var self = $(this)
         var connected = jack.data('connected')
         var input = jack.data('destination')
@@ -4423,8 +4447,15 @@ JqueryClass('pedalboard', {
         }
 
         jack.data('connected', false)
-        // the lifetime rule: this cable no longer holds its output's name up
-        self.pedalboard('teleportsChanged', [])
+        // the lifetime rule: this cable no longer holds its output's name up.
+        //
+        // During a load (skipModified) only the in-memory prune runs. connect() calls us
+        // once per cable whose input is already taken -- which on a real board is every
+        // cable -- and teleportsChanged posts the whole map each time, so that path used
+        // to send one POST per cable, all carrying the map the server had just given us.
+        // finishLoadTeleports posts it once when the load ends instead. Same reason
+        // connect() takes skipModified: posting the server's own map back is noise.
+        self.pedalboard('teleportsChanged', [], skipModified)
 
         if (pair) {
             self.pedalboard('drawJack', pair.jack)

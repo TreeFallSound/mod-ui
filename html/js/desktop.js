@@ -75,11 +75,8 @@ function Desktop(elements) {
     this.installationQueue = new InstallationQueue()
     this.windowManager = new WindowManager()
 
-    this.pluginIndexer = lunr(function () {
-        this.field('data')
-        this.ref('id')
-        this.requireAllTerms = true
-    })
+    // Built on the first search, not here: see buildPluginIndexer below.
+    this.pluginIndexer = null
 
     this.pedalboardIndexer = lunr(function () {
         this.field('data')
@@ -92,22 +89,41 @@ function Desktop(elements) {
     this.previousPedalboardList = null
     this.cvAddressing = false
 
-    this.resetPluginIndexer = function (plugins) {
+    // The index is built on the first search, not when the plugin list arrives. lunr
+    // over ~700 plugins is over a second of main thread, and effects.js calls this as
+    // soon as /effect/list answers, so every first page load paid for it even though
+    // the index is only read from inside an `if (term)` branch. resetPluginIndexer now
+    // parks the data and drops any built index; search builds it once, on demand.
+    this.pluginIndexer = null
+
+    this.buildPluginIndexer = function () {
+        if (self.pluginIndexer !== null) {
+            return
+        }
         self.pluginIndexer = lunr(function () {
             this.field('data')
             this.ref('id')
             this.requireAllTerms = true
         })
 
-        var i, plugin
-        for (i in plugins) {
-            plugin = plugins[i]
+        var plugins = self.pluginIndexerData
+        for (var i in plugins) {
+            var plugin = plugins[i]
             self.pluginIndexer.add({
                 id: plugin.uri,
                 data: [plugin.uri, plugin.name, plugin.brand, plugin.comment, plugin.category.join(" ")].join(" "),
             })
         }
+    }
+
+    this.searchPluginIndexer = function (term) {
+        self.buildPluginIndexer()
+        return self.pluginIndexer.search(term)
+    }
+
+    this.resetPluginIndexer = function (plugins) {
         self.pluginIndexerData = plugins
+        self.pluginIndexer = null
     }
 
     this.pedalboardStatsSuccess = false;
