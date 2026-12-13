@@ -2786,13 +2786,26 @@ class Host(object):
     # -----------------------------------------------------------------------------------------------------------------
     # Host stuff - plugin values
 
+    # A message about a plugin can arrive while the pedalboard that had it is being
+    # replaced (a footswitch or MIDI event during a load, a browser request in flight
+    # during a reset). The instance is then unknown or its id not loaded yet.
+    # Returns (None, None) so the caller can drop the message instead of raising,
+    # which would close the client's websocket.
+    def _plugin_data_or_none(self, instance):
+        instance_id = self.mapper.instance_map.get(instance, None)
+        if instance_id is None:
+            return None, None
+        return instance_id, self.plugins.get(instance_id, None)
+
+    def _plugin_missing(self, instance, callback):
+        logging.warning("[host] ignoring request for plugin '%s': not loaded", instance)
+        if callback is not None:
+            callback(False)
+
     def bypass(self, instance, bypassed, callback):
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-            pluginData  = self.plugins[instance_id]
-        except KeyError:
-            if callback is not None:
-                callback(False)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
             return
 
         if not is_plugin_bypassable(pluginData['uri']):
@@ -2815,18 +2828,9 @@ class Host(object):
 
     def param_set(self, port, value, callback):
         instance, symbol = port.rsplit("/", 1)
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-        except KeyError:
-            if callback is not None:
-                callback(False)
-            return
-
-        try:
-            pluginData = self.plugins[instance_id]
-        except KeyError:
-            if callback is not None:
-                callback(False)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
             return
 
         if symbol in pluginData['designations']:
@@ -2839,19 +2843,16 @@ class Host(object):
         self.send_modified("param_set %d %s %f" % (instance_id, symbol, value), callback, datatype='boolean')
 
     def patch_get(self, instance, paramuri, callback):
-        instance_id = self.mapper.get_id_without_creating(instance)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
+            return
 
         self.send_modified("patch_get %d %s" % (instance_id, paramuri), callback, datatype='boolean')
 
     def patch_set(self, instance, paramuri, value, callback):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins.get(instance_id, None)
-
+        instance_id, pluginData = self._plugin_data_or_none(instance)
         if pluginData is None:
-            # the plugin was removed while the message was in flight; ignore instead of
-            # raising, which would take the client's websocket down with it
-            if callback is not None:
-                callback(False)
             return False
 
         parameter = pluginData['parameters'].get(paramuri, None)
@@ -2865,11 +2866,9 @@ class Host(object):
     
     def pi_stomp_param_get(self, port):
         instance, symbol = port.rsplit("/", 1)
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-        except KeyError:
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
             return None
-        pluginData  = self.plugins[instance_id]
 
         if symbol == ":bypass":
             return pluginData['bypassed']
@@ -2881,28 +2880,32 @@ class Host(object):
         return pluginData['ports'][symbol]
 
     def set_position(self, instance, x, y):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins[instance_id]
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
 
         pluginData['x'] = x
         pluginData['y'] = y
 
     def set_label(self, instance, label):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins[instance_id]
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
 
         pluginData['label'] = label
         pluginData['slabel'] = label.replace(" ","_")
 
     def set_performance_plugin_visibility(self, instance, visible):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins[instance_id]
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
 
         pluginData['performance']['visible'] = visible
 
     def set_performance_plugin_index(self, instance, index):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins[instance_id]
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
 
         pluginData['performance']['index'] = index
 
