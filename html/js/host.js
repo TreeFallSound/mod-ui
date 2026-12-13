@@ -39,6 +39,69 @@ $('document').ready(function() {
         }
     })
 
+    // Port groups arrive as URI strings. Turn them into objects and order
+    // the control inputs so the pedal UI can draw group boundaries.
+    // Bulk load shares one pluginData object per URI, so a second call
+    // must leave an already-resolved object alone.
+    function resolveControlPortGroups(pluginData) {
+        var inputs = pluginData.ports && pluginData.ports.control && pluginData.ports.control.input
+        if (!inputs || !inputs.length) {
+            return
+        }
+        if (inputs.some(function (port) { return port.group && typeof port.group === 'object' })) {
+            return
+        }
+
+        inputs.forEach(function (port) {
+            var groupUri = port.group
+            port.group = undefined
+            port.groupIndex = undefined
+            port.groupCssIndex = undefined
+
+            if (pluginData.portGroups && groupUri) {
+                port.group = pluginData.portGroups.find(function (group) {
+                    return group.uri === groupUri
+                })
+
+                if (port.group) {
+                    port.groupStart = false
+                    port.groupEnd = false
+                    port.groupIndex = pluginData.portGroups.indexOf(port.group)
+                    port.groupCssIndex = port.groupIndex % 32
+                }
+            }
+        })
+
+        inputs.sort(function (a, b) {
+            if (a.groupIndex < b.groupIndex) {
+                return -1
+            } else if (a.groupIndex > b.groupIndex) {
+                return 1
+            } else {
+                return a.index - b.index
+            }
+        })
+
+        var prevPort = undefined
+        inputs.forEach(function (port) {
+            if (port.group) {
+                if (prevPort === undefined || prevPort.group === undefined) {
+                    port.groupStart = true
+                } else if (prevPort.groupIndex != port.groupIndex) {
+                    port.groupStart = true
+                    if (prevPort.group) {
+                        prevPort.groupEnd = true
+                    }
+                }
+            }
+            prevPort = port
+        })
+
+        if (prevPort !== undefined && prevPort.group) {
+            prevPort.groupEnd = true
+        }
+    }
+
     ws.onmessage = function (evt) {
         var data = evt.data
         var cmd = data.split(" ",1)
@@ -48,69 +111,6 @@ $('document').ready(function() {
         }
 
         cmd = cmd[0];
-
-        // Port groups arrive as URI strings. Turn them into objects and order
-        // the control inputs so the pedal UI can draw group boundaries.
-        // Bulk load shares one pluginData object per URI, so a second call
-        // must leave an already-resolved object alone.
-        function resolveControlPortGroups(pluginData) {
-            var inputs = pluginData.ports && pluginData.ports.control && pluginData.ports.control.input
-            if (!inputs || !inputs.length) {
-                return
-            }
-            if (inputs.some(function (port) { return port.group && typeof port.group === 'object' })) {
-                return
-            }
-
-            inputs.forEach(function (port) {
-                var groupUri = port.group
-                port.group = undefined
-                port.groupIndex = undefined
-                port.groupCssIndex = undefined
-
-                if (pluginData.portGroups && groupUri) {
-                    port.group = pluginData.portGroups.find(function (group) {
-                        return group.uri === groupUri
-                    })
-
-                    if (port.group) {
-                        port.groupStart = false
-                        port.groupEnd = false
-                        port.groupIndex = pluginData.portGroups.indexOf(port.group)
-                        port.groupCssIndex = port.groupIndex % 32
-                    }
-                }
-            })
-
-            inputs.sort(function (a, b) {
-                if (a.groupIndex < b.groupIndex) {
-                    return -1
-                } else if (a.groupIndex > b.groupIndex) {
-                    return 1
-                } else {
-                    return a.index - b.index
-                }
-            })
-
-            var prevPort = undefined
-            inputs.forEach(function (port) {
-                if (port.group) {
-                    if (prevPort === undefined || prevPort.group === undefined) {
-                        port.groupStart = true
-                    } else if (prevPort.groupIndex != port.groupIndex) {
-                        port.groupStart = true
-                        if (prevPort.group) {
-                            prevPort.groupEnd = true
-                        }
-                    }
-                }
-                prevPort = port
-            })
-
-            if (prevPort !== undefined && prevPort.group) {
-                prevPort.groupEnd = true
-            }
-        }
 
         // these first commands do not have any arguments
         if (cmd == "ping") {
