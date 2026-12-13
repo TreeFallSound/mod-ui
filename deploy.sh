@@ -60,9 +60,20 @@ snapshot() {
 wait_until_serving() {
     echo "==> Waiting for mod-ui to answer on port 80"
     for _ in $(seq 1 45); do
+        # Answer the page, then confirm the unit is what answered it. A unit that has
+        # already failed is reported at once instead of burning the full 90s.
         if remote "${VENV}/bin/python -c \"import urllib.request; urllib.request.urlopen('http://localhost/', timeout=3)\"" 2>/dev/null; then
-            echo "==> mod-ui is up: http://${HOST}/"
-            return
+            if remote "systemctl is-active --quiet mod-ui"; then
+                echo "==> mod-ui is up: http://${HOST}/"
+                return
+            fi
+        fi
+        if remote "systemctl is-failed --quiet mod-ui"; then
+            echo "error: mod-ui.service is failed. Last journal lines:" >&2
+            remote "sudo journalctl -u mod-ui -n 25 --no-pager" >&2 || true
+            echo "Retry with: ssh ${TARGET} sudo systemctl reset-failed mod-ui' && sudo systemctl start mod-ui" >&2
+            echo "Or put the packaged version back with: ./deploy.sh restore" >&2
+            exit 1
         fi
         sleep 2
     done
@@ -120,6 +131,11 @@ deploy() {
         'deployed=$(date '+%Y-%m-%d %H:%M:%S %z')' 'from=$(whoami)@$(hostname -s)' > ${MARKER}"
 
     echo "==> Restarting mod-ui"
+    # reset-failed first: mod-ui has Wants=mod-ala-pi-stomp, so systemd cycles that unit
+    # too, and either one tripping its own StartLimitBurst wedges the transaction. When it
+    # does, the new process is TERMed ~4ms after starting and `systemctl restart` still
+    # exits 0, so wait_until_serving is what actually notices.
+    remote "sudo systemctl reset-failed mod-ui mod-ala-pi-stomp 2>/dev/null || true"
     remote "sudo systemctl restart mod-ui"
     wait_until_serving
 }
@@ -135,6 +151,11 @@ restore() {
     remote "rm -rf ${SITE_PACKAGES}/mod ${SITE_PACKAGES}/modtools ${HTML_DIR} \
         && tar -C / -xzf ${SNAPSHOT} && rm -f ${MARKER}"
     echo "==> Restarting mod-ui"
+    # reset-failed first: mod-ui has Wants=mod-ala-pi-stomp, so systemd cycles that unit
+    # too, and either one tripping its own StartLimitBurst wedges the transaction. When it
+    # does, the new process is TERMed ~4ms after starting and `systemctl restart` still
+    # exits 0, so wait_until_serving is what actually notices.
+    remote "sudo systemctl reset-failed mod-ui mod-ala-pi-stomp 2>/dev/null || true"
     remote "sudo systemctl restart mod-ui"
     wait_until_serving
 }
