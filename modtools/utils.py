@@ -412,6 +412,12 @@ class PluginInfo_Essentials(Structure):
         ("builder", c_int),
     ]
 
+class PerformancePluginInfo(Structure):
+    _fields_ = [
+        ("visible", c_bool),
+        ("index", c_int),
+    ]
+
 class PedalboardMidiControl(Structure):
     _fields_ = [
         ("channel", c_int8),
@@ -442,6 +448,8 @@ class PedalboardPlugin(Structure):
         ("y", c_float),
         ("ports", POINTER(PedalboardPluginPort)),
         ("preset", c_char_p),
+        ("label", c_char_p),
+        ("performance", PerformancePluginInfo)
     ]
 
 class PedalboardConnection(Structure):
@@ -500,6 +508,7 @@ class PedalboardInfo(Structure):
         ("hardware", PedalboardHardware),
         ("timeInfo", PedalboardTimeInfo),
         ("version", c_uint),
+        ("formatVersion", c_uint),
     ]
 
 class PedalboardInfo_Mini(Structure):
@@ -553,6 +562,7 @@ c_struct_types = (PluginAuthor,
                   PluginPorts,
                   PluginLongParameterRanges,
                   PedalboardMidiControl,
+                  PerformancePluginInfo,
                   PedalboardHardware,
                   PedalboardTimeInfo)
 
@@ -762,13 +772,24 @@ def get_all_plugins():
         decodePatchstorageJsonInStructDict(p)
     return plugins
 
+# Plugins implemented by mod-host itself that have no bypass: mod-host ignores "bypass" for them, so nothing
+# (dialog switch, addressing, MIDI learn) may offer one. mod-host detects them by the same URIs (src/effects.c).
+PLUGINS_WITHOUT_BYPASS = (
+    "http://moddevices.com/plugins/mod-devel/Buffer",
+)
+
+def is_plugin_bypassable(uri):
+    return uri not in PLUGINS_WITHOUT_BYPASS
+
 # get a specific plugin
 # NOTE: may throw
 def get_plugin_info(uri):
     info = utils.get_plugin_info(uri.encode("utf-8"))
     if not info:
         raise Exception
-    return decodePatchstorageJsonInStructDict(structToDict(info.contents))
+    info = decodePatchstorageJsonInStructDict(structToDict(info.contents))
+    info['bypassable'] = is_plugin_bypassable(uri)
+    return info
 
 # get a specific plugin (non-cached specific info)
 # NOTE: may throw
@@ -776,7 +797,9 @@ def get_non_cached_plugin_info(uri):
     info = utils.get_non_cached_plugin_info(uri.encode("utf-8"))
     if not info:
         raise Exception
-    return structToDict(info.contents)
+    info = structToDict(info.contents)
+    info['bypassable'] = is_plugin_bypassable(uri)
+    return info
 
 # get a specific plugin's modgui
 # NOTE: may throw

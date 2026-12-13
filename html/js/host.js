@@ -231,6 +231,36 @@ $('document').ready(function() {
             return
         }
 
+        if (cmd == "plugin_label") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var label = data[1].replace(/_/g," ")
+
+            desktop.pedalboard.pedalboard("setPluginLabel", instance, label)
+            desktop.performanceBox.data('refreshPlugins')()
+            return
+        }
+
+        if (cmd == "performance_plugin_visibility") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var visible = data[1] === "1"
+
+            desktop.pedalboard.pedalboard("setPluginPerformanceOptions", instance, { visible: visible })
+            desktop.performanceBox.data('refreshPlugins')()
+            return
+        }
+
+        if (cmd == "performance_plugin_index") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var index = parseInt(data[1])
+
+            desktop.pedalboard.pedalboard("setPluginPerformanceOptions", instance, { index: index })
+            desktop.performanceBox.data('refreshPlugins')()
+            return
+        }
+
         if (cmd == "transport") {
             data         = data.split(" ",4)
             var rolling  = parseInt(data[0]) != 0
@@ -417,7 +447,7 @@ $('document').ready(function() {
         }
 
         if (cmd == "add") {
-            data         = data.split(" ",7)
+            data         = data.split(" ",10)
             var instance = data[0]
             var uri      = data[1]
             var x        = parseFloat(data[2])
@@ -427,15 +457,26 @@ $('document').ready(function() {
             var offBuild = parseInt(data[6]) != 0 // official MOD build coming from store, can be cached
             var plugins  = desktop.pedalboard.data('plugins')
             var skipModified = pb_loading
+            var label = data[7].replace(/_/g," ") // replace underscores with spaces
+            var perfview_index = parseInt(data[8])
+            var perfview_visible = parseInt(data[9]) != 0
 
             if (plugins[instance] == null) {
-                plugins[instance] = {} // register plugin
+                // register plugin; the position lets the board be fitted before it is drawn
+                plugins[instance] = { x: x, y: y }
+                // only while loading: a plugin the user drops in keeps the animated fit,
+                // and the forced one would zoom out a board they are working on at 100%
+                if (pb_loading) {
+                    desktop.pedalboard.pedalboard('adapt', true)
+                }
 
                 if (pendingPlugins !== null) {
                     // Buffered path: collect during loading_start → loading_end window
                     // and fetch all at once via /effect/bulk/ in the loading_end handler.
                     pendingPlugins.push({ instance: instance, uri: uri, x: x, y: y,
-                                         bypassed: bypassed, skipModified: skipModified })
+                                         bypassed: bypassed, skipModified: skipModified,
+                                         label: label,
+                                         perfview_index: perfview_index, perfview_visible: perfview_visible })
                 } else {
                     // Live path (post-load plugin add): unchanged from original.
                     $.ajax({
@@ -458,7 +499,12 @@ $('document').ready(function() {
                                 $('#pedalboard-dashboard').arrive(instancekey, cb)
                             }
 
-                            desktop.pedalboard.pedalboard("addPlugin", pluginData, instance, bypassed, x, y, {}, null, skipModified)
+
+                            var guiOptions = {
+                                "label": label,
+                                "performance": {"index": perfview_index, "visible": perfview_visible}
+                            }
+                            desktop.pedalboard.pedalboard("addPlugin", pluginData, instance, label, bypassed, x, y, guiOptions, null, skipModified)
                         },
                         cache: offBuild,
                         dataType: 'json'
@@ -526,6 +572,11 @@ $('document').ready(function() {
             return
         }
 
+        if (cmd == "teleports") {
+            desktop.pedalboard.pedalboard("applyTeleports", JSON.parse(atob(data)))
+            return
+        }
+
         if (cmd == "act_del") {
             var uri = data
             desktop.hardwareManager.removeActuator(uri)
@@ -574,7 +625,6 @@ $('document').ready(function() {
             modified = parseInt(data[1]) != 0
             pb_loading     = true
             pendingPlugins = []
-            desktop.pedalboard.data('bulkLoading', true)
             desktop.pedalboard.data('wait').start('Loading pedalboard...')
             return
         }
@@ -609,7 +659,11 @@ $('document').ready(function() {
                     }
                     $('#pedalboard-dashboard').arrive(instancekey, cb)
                 }
-                desktop.pedalboard.pedalboard("addPlugin", pluginData, p.instance, p.bypassed, p.x, p.y, {}, null, p.skipModified)
+                var guiOptions = {
+                    "label": p.label,
+                    "performance": {"index": p.perfview_index, "visible": p.perfview_visible}
+                }
+                desktop.pedalboard.pedalboard("addPlugin", pluginData, p.instance, p.label, p.bypassed, p.x, p.y, guiOptions, null, p.skipModified)
             }
 
             // Run once both the bulk fetch and the snapshot name request resolve.
@@ -670,6 +724,19 @@ $('document').ready(function() {
             return
         }
 
+        if (cmd == "pb_newer_format") {
+            // pedal:formatVersion of the file is higher than what this MOD OS writes
+            data = data.split(" ",2)
+            var fileFormat = parseInt(data[0])
+            var ourFormat  = parseInt(data[1])
+            new Notification('warn',
+                             'This pedalboard was made on a newer version of MOD OS (pedalboard format ' + fileFormat +
+                             ', this version knows ' + ourFormat + '). ' +
+                             'It plays as usual, but saving it here drops what this version does not know.',
+                             10000)
+            return
+        }
+
         if (cmd == "truebypass") {
             data      = data.split(" ",2)
             var left  = parseInt(data[0]) != 0
@@ -726,6 +793,13 @@ $('document').ready(function() {
             }
             return
         }
+        if (cmd == "plugin_cpu_load") {
+            // per-plugin worst cycle, pushed by mod-host while the CPU panel is open
+            data = data.split(" ",2)
+            desktop.cpuLoadPanel.setLoad(data[0], parseFloat(data[1]))
+            return
+        }
+
 
         if (cmd == "t3k-tone-selected") {
             // tone selected from the t3k integration.

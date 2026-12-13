@@ -299,10 +299,12 @@ inline void fill_iotype(PInfo* const info,
 
 // --------------------------------------------------------------------------------------------------------
 
-#define LILV_NS_INGEN    "http://drobilla.net/ns/ingen#"
-#define LILV_NS_MOD      "http://moddevices.com/ns/mod#"
-#define LILV_NS_MODGUI   "http://moddevices.com/ns/modgui#"
-#define LILV_NS_MODPEDAL "http://moddevices.com/ns/modpedal#"
+#define LILV_NS_INGEN           "http://drobilla.net/ns/ingen#"
+#define LILV_NS_MOD             "http://moddevices.com/ns/mod#"
+#define LILV_NS_MODGUI          "http://moddevices.com/ns/modgui#"
+#define LILV_NS_MODPEDAL        "http://moddevices.com/ns/modpedal#"
+#define LILV_NS_MODPERFORMANCE  "http://moddevices.com/ns/modperformance#"
+#define LV2_NS_PORT_GROUPS      "http://lv2plug.in/ns/ext/port-groups#"
 
 #define MOD__CVPort LILV_NS_MOD "CVPort"
 
@@ -2446,7 +2448,10 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
         // discussionURL, optional
         if (LilvNode* const modgui_discussionURL = lilv_world_get(w, modguigui, ns.modgui_discussionURL, nullptr))
         {
-            info.gui.discussionURL = strdup(lilv_node_as_uri(modgui_discussionURL));
+            // accept both <https://...> and "https://..."
+            if (const char* const url = lilv_node_as_string(modgui_discussionURL))
+                if (url[0] != '\0')
+                    info.gui.discussionURL = strdup(url);
             lilv_node_free(modgui_discussionURL);
         }
         if (info.gui.discussionURL == nullptr)
@@ -2455,7 +2460,14 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
         // documentation, optional
         if (LilvNode* const modgui_documentation = lilv_world_get(w, modguigui, ns.modgui_documentation, nullptr))
         {
-            info.gui.documentation = lilv_file_abspath(lilv_node_as_string(modgui_documentation));
+            if (const char* const doc = lilv_node_as_string(modgui_documentation))
+            {
+                // online documentation is kept as-is, anything else is a file inside the bundle
+                if (strncmp(doc, "http://", 7) == 0 || strncmp(doc, "https://", 8) == 0)
+                    info.gui.documentation = strdup(doc);
+                else
+                    info.gui.documentation = lilv_file_abspath(doc);
+            }
             lilv_node_free(modgui_documentation);
         }
         if (info.gui.documentation == nullptr)
@@ -3771,6 +3783,9 @@ static void _clear_pedalboard_info(PedalboardInfo& info)
             free((void*)p.instance);
             free((void*)p.uri);
 
+            if (p.label != nc)
+                free((void*)p.label);
+
             if (p.preset != nc)
                 free((void*)p.preset);
 
@@ -4865,6 +4880,16 @@ const char* const* get_broken_pedalboards(void)
     return nullptr;
 }
 
+// value of predicate on subject, or of legacyPredicate when predicate is absent
+static LilvNode* lilv_world_get_with_fallback(LilvWorld* const w, const LilvNode* const subject,
+                                              const LilvNode* const predicate, const LilvNode* const legacyPredicate)
+{
+    if (LilvNode* const node = lilv_world_get(w, subject, predicate, nullptr))
+        return node;
+
+    return lilv_world_get(w, subject, legacyPredicate, nullptr);
+}
+
 const PedalboardInfo* get_pedalboard_info(const char* const bundle)
 {
     static PedalboardInfo info;
@@ -4953,6 +4978,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     LilvNode* const ingen_head      = lilv_new_uri(w, LILV_NS_INGEN "head");
     LilvNode* const ingen_tail      = lilv_new_uri(w, LILV_NS_INGEN "tail");
     LilvNode* const ingen_value     = lilv_new_uri(w, LILV_NS_INGEN "value");
+    LilvNode* const ingen_poly      = lilv_new_uri(w, LILV_NS_INGEN "polyphonic");
     LilvNode* const lv2_maximum     = lilv_new_uri(w, LV2_CORE__maximum);
     LilvNode* const lv2_minimum     = lilv_new_uri(w, LV2_CORE__minimum);
     LilvNode* const lv2_name        = lilv_new_uri(w, LV2_CORE__name);
@@ -4965,7 +4991,15 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     LilvNode* const modpedal_width  = lilv_new_uri(w, LILV_NS_MODPEDAL "width");
     LilvNode* const modpedal_height = lilv_new_uri(w, LILV_NS_MODPEDAL "height");
     LilvNode* const modpedal_version = lilv_new_uri(w, LILV_NS_MODPEDAL "version");
+    LilvNode* const modpedal_formatVersion = lilv_new_uri(w, LILV_NS_MODPEDAL "formatVersion");
     LilvNode* const modpedal_instanceNumber = lilv_new_uri(w, LILV_NS_MODPEDAL "instanceNumber");
+    LilvNode* const modpedal_performanceVisible = lilv_new_uri(w, LILV_NS_MODPEDAL "performanceVisible");
+    LilvNode* const modpedal_performanceIndex = lilv_new_uri(w, LILV_NS_MODPEDAL "performanceIndex");
+    LilvNode* const modpedal_instanceLabel = lilv_new_uri(w, LILV_NS_MODPEDAL "instanceLabel");
+    // legacy terms written by alabs builds before pedal:formatVersion 2, read only as fallback
+    LilvNode* const modperf_visible = lilv_new_uri(w, LILV_NS_MODPERFORMANCE "visible");
+    LilvNode* const modperf_index = lilv_new_uri(w, LILV_NS_MODPERFORMANCE "index");
+    LilvNode* const mod_label = lilv_new_uri(w, LILV_NS_MOD "label");
 
     // --------------------------------------------------------------------------------------------------------
     // uri node (ie, "this")
@@ -5034,9 +5068,32 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
 
                 if (LilvNode* const proto = lilv_world_get(w, block, lv2_prototype, nullptr))
                 {
+                    bool visible = true;
+                    int perfview_index = -1;
                     const char* const uri = lilv_node_as_uri(proto);
-                    char* full_instance = lilv_file_uri_parse2(lilv_node_as_string(block), nullptr);
                     char* instance;
+                    char* full_instance = lilv_file_uri_parse2(lilv_node_as_string(block), nullptr);
+                    char* label = nullptr;
+
+                    // instance label and performance view settings: modpedal# terms (format 2),
+                    // falling back to the legacy ones when absent
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_instanceLabel, mod_label))
+                    {
+                        label = strdup(lilv_node_as_string(node));
+                        lilv_node_free(node);
+                    }
+
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_performanceVisible, modperf_visible))
+                    {
+                        visible = lilv_node_as_bool(node);
+                        lilv_node_free(node);
+                    }
+
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_performanceIndex, modperf_index))
+                    {
+                        perfview_index = lilv_node_as_int(node);
+                        lilv_node_free(node);
+                    }
 
                     if (strstr(full_instance, bundlepath) != nullptr)
                         instance = strdup(full_instance+(bundlepathsize+1));
@@ -5138,6 +5195,11 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                         lilv_nodes_free(portnodes);
                     }
 
+                    PerformancePluginInfo performanceInfo = {
+                        visible,
+                        perfview_index,
+                    };
+
                     plugs[count++] = {
                         true,
                         enabled != nullptr ? !lilv_node_as_bool(enabled) : true,
@@ -5148,7 +5210,9 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                         x != nullptr ? lilv_node_as_float(x) : 0.0f,
                         y != nullptr ? lilv_node_as_float(y) : 0.0f,
                         ports,
-                        (preset != nullptr && !lilv_node_equals(preset, urinode)) ? strdup(lilv_node_as_uri(preset)) : nc
+                        (preset != nullptr && !lilv_node_equals(preset, urinode)) ? strdup(lilv_node_as_uri(preset)) : nc,
+                        label == nullptr ? nc : label,
+                        performanceInfo
                     };
 
                     lilv_free(full_instance);
@@ -5556,6 +5620,21 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     }
 
     // --------------------------------------------------------------------------------------------------------
+    // format version (absent = 1, see http://moddevices.com/ns/modpedal#formatVersion)
+
+    info.formatVersion = 1;
+
+    if (LilvNodes* const nodes = lilv_plugin_get_value(p, modpedal_formatVersion))
+    {
+        const int formatVersion = lilv_node_as_int(lilv_nodes_get_first(nodes));
+
+        if (formatVersion > 0)
+            info.formatVersion = static_cast<unsigned int>(formatVersion);
+
+        lilv_nodes_free(nodes);
+    }
+
+    // --------------------------------------------------------------------------------------------------------
 
     lilv_node_free(ingen_arc);
     lilv_node_free(ingen_block);
@@ -5565,6 +5644,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     lilv_node_free(ingen_head);
     lilv_node_free(ingen_tail);
     lilv_node_free(ingen_value);
+    lilv_node_free(ingen_poly);
     lilv_node_free(lv2_maximum);
     lilv_node_free(lv2_minimum);
     lilv_node_free(lv2_name);
@@ -5577,11 +5657,19 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     lilv_node_free(modpedal_width);
     lilv_node_free(modpedal_height);
     lilv_node_free(modpedal_version);
+    lilv_node_free(modpedal_formatVersion);
     lilv_node_free(modpedal_instanceNumber);
+    lilv_node_free(modpedal_performanceVisible);
+    lilv_node_free(modpedal_performanceIndex);
+    lilv_node_free(modpedal_instanceLabel);
+    lilv_node_free(modperf_visible);
+    lilv_node_free(modperf_index);
+    lilv_node_free(mod_label);
     lilv_node_free(rdftypenode);
     lilv_world_free(w);
 
     _get_pedal_info_ret = &info;
+
     return &info;
 }
 

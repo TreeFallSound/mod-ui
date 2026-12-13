@@ -252,6 +252,11 @@ typedef struct {
     PedalboardMidiControl midiCC;
 } PedalboardPluginPort;
 
+typedef struct  {
+    bool visible;
+    int index;
+} PerformancePluginInfo;
+
 typedef struct {
     bool valid;
     bool bypassed;
@@ -263,6 +268,8 @@ typedef struct {
     float y;
     const PedalboardPluginPort* ports;
     const char* preset;
+    const char *label;
+    PerformancePluginInfo performance;
 } PedalboardPlugin;
 
 typedef struct {
@@ -317,6 +324,8 @@ typedef struct {
     PedalboardHardware hardware;
     PedalboardTimeInfo timeInfo;
     unsigned int version;
+    // modpedal:formatVersion, 1 when absent (files written up to MOD OS 1.14)
+    unsigned int formatVersion;
 } PedalboardInfo;
 
 typedef struct {

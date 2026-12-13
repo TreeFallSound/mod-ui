@@ -358,6 +358,23 @@ class Session(object):
         self.host.set_position(instance, x, y)
         self.msg_callback_broadcast("plugin_pos %s %d %d" % (instance, x, y), ws)
 
+    # Set a plugin user label
+    def ws_plugin_label(self, instance, label, ws):
+        self.screenshot_needed = True
+        self.host.set_label(instance, label)
+        self.msg_callback_broadcast("plugin_label %s %s" % (instance, label.replace(" ", "_")), ws)
+
+    # Set a plugin visibility on the performance view
+    def ws_performance_plugin_visibility(self, instance, visible, ws):
+        #self.screenshot_needed = True
+        self.host.set_performance_plugin_visibility(instance, visible)
+        self.msg_callback_broadcast("performance_plugin_visibility %s %d" % (instance, int(visible)), ws)
+
+    def ws_performance_plugin_index(self, instance, index, ws):
+        #self.screenshot_needed = True
+        self.host.set_performance_plugin_index(instance, index)
+        self.msg_callback_broadcast("performance_plugin_index %s %d" % (instance, index), ws)
+
     # set the size of the pedalboard (in 1:1 view, aka "full zoom")
     def ws_pedalboard_size(self, width, height):
         self.screenshot_needed = True
@@ -476,6 +493,40 @@ class Session(object):
 
         self.pedalboard_changed_callback(True, bundlepath, title)
         return title
+
+    # Re-instantiate the running pedalboard in place (see Host.reload_current_pedalboard).
+    # Same sequence as reset() + load_pedalboard(), without touching the pedalboard identity.
+    def reload_current_pedalboard(self, callback):
+        if not self.host.has_plugins_loaded():
+            callback(True)
+            return
+
+        logging.debug("SESSION RELOAD")
+        self.host.send_notmodified("feature_enable processing 0")
+
+        def host_callback(ok):
+            self.host.send_notmodified("feature_enable processing 1")
+
+            if self.hmi.initialized and (self.host.descriptor.get('hmi_set_pb_name', False) or
+                                         self.host.descriptor.get('hmi_set_ss_name', False)):
+                self.hmi_set_pb_and_ss_name(self.host.pedalboard_name or UNTITLED_PEDALBOARD_NAME)
+
+            callback(ok)
+
+        def reload_host(_):
+            self.host.reload_current_pedalboard(host_callback)
+
+        if self.hmi.initialized:
+            def clear_ss_name(_):
+                self.host.hmi_clear_ss_name(reload_host)
+            def clear_hmi(_):
+                self.hmi.clear(clear_ss_name)
+            if self.host.descriptor.get("hmi_bank_navigation", False):
+                self.host.setNavigateWithFootswitches(False, clear_hmi)
+            else:
+                clear_hmi(True)
+        else:
+            reload_host(True)
 
     def reset(self, callback):
         logging.debug("SESSION RESET")
