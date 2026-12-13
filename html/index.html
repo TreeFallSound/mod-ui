@@ -323,10 +323,6 @@ $('document').ready(function() {
         $('#patchstorage').hide()
     }
 
-    if (PREFERENCES['dev-mode'] == "on") {
-        console.log('DEV Mode Enabled')
-        enable_dev_mode(true)
-    }
     if (PREFERENCES['plugins-folded'] == "true") {
         desktop.effectBox.effectBox('toggle')
     }
@@ -367,6 +363,11 @@ $('document').ready(function() {
     DesktopApp.checkForUpdate('{{version}}', {{desktop_update_check}}, '{{desktop_platform}}')
 {% else %}
     apply_ui_tools()
+
+    if (PREFERENCES['dev-mode'] == "on") {
+        console.log('DEV Mode Enabled')
+        enable_dev_mode(true)
+    }
 {% end %}
 
     // start code for ajax loading bar
