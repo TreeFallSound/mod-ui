@@ -259,6 +259,15 @@ $('document').ready(function() {
     }
 
     if (BLOKAS_ENABLED === 'true') {
+        // The pedalboard "Share" button is revealed by the MOD terms dialog's accept
+        // handler. pi-Stomp has no terms dialog (see the blokas_enabled branch above),
+        // so on its own the button would stay mod-hidden and a pedalboard could never
+        // be shared. Show it whenever PatchStorage is the store in use; the dialog it
+        // opens checks the login itself and asks for one before uploading.
+        if (PATCHSTORAGE_ENABLED === 'true') {
+            $('#pedalboard-info').find('.js-cloud').show()
+        }
+
         // The MOD plugin store is filtered by bin_compat, which comes from the
         // hardware descriptor at /etc/mod-hardware-descriptor.json. pi-Stomp has
         // no such file, so the page sends bin_compat=Unknown and the API answers
