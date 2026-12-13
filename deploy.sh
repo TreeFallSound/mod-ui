@@ -19,19 +19,19 @@ SITE_PACKAGES="${VENV}/lib/python${PYTHON_VERSION}/site-packages"
 
 echo "==> Deploying to ${TARGET} (Python ${PYTHON_VERSION})"
 
+BUILD_UTILS=0
 if [[ "${1:-}" == "--build-utils" ]]; then
-    # Before modtools/: modtools/utils.py carries the ctypes layout of the structs in
-    # libmod_utils.so, and a new layout read from the old library corrupts memory.
+    BUILD_UTILS=1
+    # modtools/utils.py carries the ctypes layout of the structs in libmod_utils.so.
+    # The library is built now but installed at the very end (see below), so a failure
+    # in any of the syncs leaves the old library and the old bindings together.
     echo "==> Building utils on device"
     # Wipe the directory first: rsync --delete never removes *.o (they are excluded),
     # so a stale object from a previous build would be linked into the new library.
     ssh "${TARGET}" "rm -rf /tmp/mod-ui-utils"
     rsync -az --exclude='*.o' --exclude='*.so' \
         utils/ "${TARGET}:/tmp/mod-ui-utils/"
-    ssh "${TARGET}" "make -C /tmp/mod-ui-utils && cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
-    # The source the installed library was built from, kept next to it (not in /tmp).
-    rsync -az --delete --exclude='*.o' --exclude='*.so' \
-        utils/ "${TARGET}:${SITE_PACKAGES}/modtools/utils-src/"
+    ssh "${TARGET}" "make -C /tmp/mod-ui-utils"
 else
     # The layout in utils/ must be the one the installed library was built from.
     # rsync -c compares checksums; anything it would transfer means the library was
@@ -57,6 +57,15 @@ rsync -az --delete --exclude='__pycache__' --exclude='*.pyc' --exclude='libmod_u
 
 rsync -az --delete \
     html/ "${TARGET}:${HTML_DIR}/"
+
+# Last, so a failure above cannot leave new bindings (already synced) with an old library.
+if [[ "${BUILD_UTILS}" == "1" ]]; then
+    echo "==> Installing libmod_utils.so"
+    ssh "${TARGET}" "cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
+    # The source the installed library was built from, kept next to it (not in /tmp).
+    rsync -az --delete --exclude='*.o' --exclude='*.so' \
+        utils/ "${TARGET}:${SITE_PACKAGES}/modtools/utils-src/"
+fi
 
 echo "==> Restarting mod-ui"
 ssh "${TARGET}" "sudo systemctl restart mod-ui"
