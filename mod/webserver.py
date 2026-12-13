@@ -31,7 +31,6 @@ from tornado.ioloop import IOLoop
 from tornado.template import Loader
 from tornado.util import unicode_type
 from uuid import uuid4
-import urllib.request
 
 try:
     from signal import signal, SIGUSR1, SIGUSR2
@@ -51,7 +50,6 @@ from mod.settings import (DESKTOP, DESKTOP_UPDATE_CHECK, DESKTOP_PLATFORM, LOG, 
                           DEFAULT_PEDALBOARD, DEFAULT_SNAPSHOT_NAME, DATA_DIR, KEYS_PATH, USER_FILES_DIR, RECORDINGS_DIR,
                           FAVORITES_JSON_FILE, PREFERENCES_JSON_FILE, USER_ID_JSON_FILE,
                           PATCHSTORAGE_ENABLED, PATCHSTORAGE_API_URL, PATCHSTORAGE_PLATFORM_ID, PATCHSTORAGE_TARGET_ID, BLOKAS_ENABLED,
-                          BLOKAS_APT_PACKAGE, BLOKAS_UPDATE_CHECK_URL,
                           FEEDBACK_URL, API_KEY, TONE3000_CLIENT_ID,
                           DEV_HOST, UNTITLED_PEDALBOARD_NAME, MODEL_CPU, MODEL_TYPE)
 
@@ -75,7 +73,7 @@ from modtools.utils import (
     init as lv2_init, cleanup as lv2_cleanup,
     get_plugin_list, get_all_plugins, get_plugin_info, get_non_cached_plugin_info, get_plugin_info_essentials,
     get_plugin_gui, get_plugin_gui_mini,
-    get_all_pedalboards, get_all_user_pedalboard_names, get_broken_pedalboards, get_pedalboard_info,
+    get_all_pedalboards, get_all_user_pedalboard_names, get_pedalboard_info,
     get_jack_buffer_size,
     has_pedalboard_cache, reset_get_all_pedalboards_cache, update_cached_pedalboard_version,
     set_jack_buffer_size, get_jack_sample_rate, set_truebypass_value, set_process_name, reset_xruns
@@ -97,6 +95,21 @@ gState.favorites = []
 
 # Cached result of get_all_plugins() / EffectList. Invalidated on plugin install or removal.
 _plugins_list_cache = None
+
+def _broken_pedalboard_bundles():
+    """Bundles of the pedalboards that are missing at least one of their plugins.
+
+    Returns absolute bundle paths, the form list_banks() compares against.
+
+    This replaces the get_broken_pedalboards() native call. That call loads a
+    second LilvWorld and scans every pedalboard on the IOLoop, and it returns
+    lilv *URIs* ("file:///.../X.pedalboard/X.ttl") while list_banks() compares
+    bundle paths ("/.../X.pedalboard"), so its answer was never matched and the
+    filter did nothing. get_all_pedalboards() already computes the same 'broken'
+    flag from the plugin list it caches, so ask it instead. Callers that have
+    just changed the installed plugins must reset the pedalboard cache first.
+    """
+    return [pb['bundle'] for pb in get_all_pedalboards(kPedalboardInfoBoth) if pb['broken']]
 
 def mod_squeeze(text):
     return squeeze(text.replace("\\", "\\\\").replace("'", "\\'"))
@@ -156,8 +169,10 @@ def install_bundles_in_tmp_dir(options, callback):
         with open(FAVORITES_JSON_FILE, 'w') as fh:
             json.dump(gState.favorites, fh)
 
-        # Re-save banks
-        broken = get_broken_pedalboards()
+        # Re-save banks. The pedalboard cache must be dropped first: a board that was
+        # broken only because its plugin was missing is no longer broken once installed.
+        reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
+        broken = _broken_pedalboard_bundles()
         if len(broken) > 0:
             list_banks(broken)
 
@@ -825,68 +840,6 @@ class UpdateBegin(JsonRequestHandler):
 
         IOLoop.instance().add_callback(start_restore)
         self.write(True)
-
-# class APTCheck(JsonRequestHandler):
-#     def get(self):
-#         current = None
-#         latest = None
-
-#         try:
-#             out = subprocess.Popen(['dpkg', '-s', BLOKAS_APT_PACKAGE], stdout=subprocess.PIPE, encoding='utf8')
-#             while True:
-#                 line = out.stdout.readline()
-#                 if not line:
-#                     break
-#                 if 'Version:' in line:
-#                     current = line.replace('Version: ', '').strip()
-#                     break
-#        
-#        except Exception as err:
-#            logging.error(err)
-#
-#        try:
-#            data = json.loads(urllib.request.urlopen(BLOKAS_UPDATE_CHECK_URL).read())
-#            latest = data.get('latest')
-#
-#        except Exception as err:
-#            logging.error(err)        
-#
-#        self.write({
-#            "current": current,
-#            "latest": latest,
-#        })
-
-class APTUpgrade(JsonRequestHandler):
-    def is_update_running():
-        proc = subprocess.Popen(['systemctl', 'is-active', 'mod-update.service'], stdout=subprocess.PIPE, encoding='utf8')
-        line = proc.stdout.readline().strip()
-        return line in ['active', 'activating']
-
-    def is_update_failed():
-        proc = subprocess.run(['systemctl', '-q', 'is-failed', 'mod-update.service'])
-        return proc.returncode == 0
-
-    def get(self):
-        error = False
-
-        try:
-            open('/tmp/mod-update', 'a').close()
-            time.sleep(3)
-            while APTUpgrade.is_update_running():
-                time.sleep(1)
-
-            error = APTUpgrade.is_update_failed()
-            logging.info(error)
-        
-        except Exception as err:
-            logging.error(err)
-            error = True
-
-        logging.info("Update complete, error: {0}".format(error))
-
-        self.write({
-            "error": error
-        })
 
 class ControlChainDownload(SimpleFileReceiver):
     destination_dir = "/tmp/cc-update"
@@ -1641,11 +1594,12 @@ class PackageUninstall(JsonRequestHandler):
             }
 
         if len(removed) > 0:
-            # Re-save banks and reset cache, as pedalboards might contain the removed plugins
-            broken = get_broken_pedalboards()
+            # Re-save banks, as pedalboards might contain the removed plugins.
+            # Drop the cache first: 'broken' is computed from the installed plugins.
+            reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
+            broken = _broken_pedalboard_bundles()
             if len(broken) > 0:
                 list_banks(broken)
-                reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
             global _plugins_list_cache
             _plugins_list_cache = None
 
@@ -3151,9 +3105,6 @@ application = web.Application(
 
             (r"/update/download/", UpdateDownload),
             (r"/update/begin", UpdateBegin),
-
-            #(r"/apt/check", APTCheck),
-            (r"/apt/upgrade", APTUpgrade),
 
             (r"/controlchain/download/", ControlChainDownload),
             (r"/controlchain/cancel/", ControlChainCancel),

@@ -4812,11 +4812,9 @@ const PedalboardInfo_Mini* const* get_all_pedalboards(const int ptype)
 
 const char* const* get_broken_pedalboards(void)
 {
-    // pi-stomp reads banks.json directly; the full scan below runs on every plugin
-    // install and uninstall, blocks the IOLoop while it does, and silently drops boards
-    // it considers broken from banks.json.
-    return nullptr;
-
+    // Nothing in Python calls this: webserver.py derives the broken list from
+    // get_all_pedalboards(), which already knows which boards are broken and does
+    // not need a second LilvWorld. Kept as upstream has it, for utils/test.cpp.
     LilvWorld* const w = lilv_world_new();
 
 #ifdef LILV_OPTION_LV2_PATH

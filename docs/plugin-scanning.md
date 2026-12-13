@@ -18,6 +18,21 @@ There is no signal or endpoint that triggers a rescan today.
 
 **Workaround:** `systemctl restart mod-ui`. This runs `lv2_cleanup()` + `lv2_init()` which does a full lilv rescan. mod-host is left running; only mod-ui restarts.
 
+## Broken pedalboards after install / uninstall
+
+A pedalboard whose plugins are not all installed is left out of the banks. Upstream
+asks `get_broken_pedalboards()` (C++), which loads a second `LilvWorld` and scans every
+pedalboard on the IOLoop, and returns lilv *URIs* (`file:///…/X.pedalboard/X.ttl`) while
+`list_banks()` matches bundle *paths* (`/…/X.pedalboard`) — so the two never compare
+equal and the filter silently did nothing.
+
+We do not call it. `_broken_pedalboard_bundles()` in `webserver.py` derives the same
+list from `get_all_pedalboards()`, which already sets a per-board `broken` flag from the
+plugin list it has cached. Both install and uninstall reset the pedalboard cache first,
+so a board stops (or starts) counting as broken as soon as the plugins change. The
+native function is left as upstream writes it for `utils/test.cpp`, but nothing in
+Python calls it.
+
 ## What a proper fix would look like
 
 Add a small HTTP endpoint (e.g. `POST /plugin/rescan`) that:
