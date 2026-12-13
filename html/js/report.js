@@ -51,13 +51,15 @@ function ProblemReport(options) {
         var box = $('<div class="box"></div>').appendTo(win)
         box.append('<h1 class="pull-left">Report a problem</h1><span class="js-cancel close">&times;</span>')
         box.append('<div class="clearfix"></div>')
-        box.append('<p>Describe the problem in the text below, then copy it and paste it as a reply in the forum topic for this release. ' +
+        // The target is a forum topic on MOD and an issue tracker on pi-Stomp, so the
+        // wording stays neutral and the link label names where it actually goes.
+        box.append('<p>Describe the problem in the text below, then copy it and paste it into a new report. ' +
                    'The system details are filled in for you.</p>')
         self.textarea = $('<textarea id="report-text" rows="18" spellcheck="false"></textarea>').appendTo(box)
         var actions = $('<div class="actions"></div>').appendTo(box)
         actions.append('<span id="report-copied" class="mod-hidden">Copied to clipboard</span> ')
         actions.append('<input type="button" id="report-copy" value="Copy to clipboard"> ')
-        actions.append('<a id="report-open-forum" target="_blank" rel="noopener">Open the forum topic</a> ')
+        actions.append('<a id="report-open-forum" target="_blank" rel="noopener">Open the report page</a> ')
         actions.append('<input type="button" class="js-cancel" value="Close">')
 
         win.find('#report-open-forum').attr('href', options.feedbackUrl)

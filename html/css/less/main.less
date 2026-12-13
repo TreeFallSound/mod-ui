@@ -290,8 +290,14 @@ hr.dotted {
       width: 45px;
     }
   }
+  // The ?v= on the sprite is load-bearing: img/ is served with a one-year
+  // max-age, so replacing the file without bumping this leaves every browser
+  // that already has it showing the old drawing. c0e90f16 widened the sprite
+  // from 360 to 405 px to add the Performance frame while leaving ?v=2, and the
+  // -360px cell was simply past the right edge of the cached copy. Bump this
+  // whenever menu-icons-sprite.png changes.
   #mod-plugins {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -45px top;
     background-repeat: no-repeat;
     transition: all 0.33s;
@@ -305,7 +311,7 @@ hr.dotted {
     }
   }
   #performance-trigger {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -360px top;
     background-repeat: no-repeat;
     transition: all 0.33s;
@@ -319,7 +325,7 @@ hr.dotted {
     }
   }
   #mod-cloud-plugins {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -315px top;
     background-repeat: no-repeat;
     transition: all 0.33s;
@@ -348,7 +354,7 @@ hr.dotted {
     }
   }
   #mod-pedalboard {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -90px top;
     background-repeat: no-repeat;
     transition: all 0.33s;
@@ -362,7 +368,7 @@ hr.dotted {
     }
   }
   #mod-bank {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -135px top;
     background-repeat: no-repeat;
     transition: all 0.33s;
@@ -376,7 +382,7 @@ hr.dotted {
     }
   }
   #mod-file-manager {
-    background-image: url(../img/menu-icons-sprite.png?v=2);
+    background-image: url(../img/menu-icons-sprite.png?v=3);
     background-position: -180px top;
     background-repeat: no-repeat;
     transition: all 0.33s;

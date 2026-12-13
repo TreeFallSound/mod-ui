@@ -98,11 +98,12 @@ CONTROLCHAIN_HTTP_ADDRESS = os.environ.pop('MOD_CONTROLCHAIN_HTTP_ADDRESS',
 # "Report a problem" target. The OS build sets MOD_FEEDBACK_URL per release (the RC topic); a frozen
 # MOD Desktop build gets it baked in the same way as the Tone3000 id (its own topic, distinct from
 # the OS one). The environment wins, then the build constant, then the Beta Testing category.
+# The value itself is set below BLOKAS_ENABLED, because pi-Stomp sends the button elsewhere.
 try:
     from BUILD_CONSTANTS import MOD_FEEDBACK_URL as _FROZEN_FEEDBACK_URL
 except ImportError:
     _FROZEN_FEEDBACK_URL = None
-FEEDBACK_URL = os.environ.get('MOD_FEEDBACK_URL') or _FROZEN_FEEDBACK_URL or "https://forum.mod.audio/c/beta-testing/41"
+
 
 # MOD Desktop looks for a newer build for its OS (GitHub releases of mod-audio/mod-desktop, pre-releases
 # included) at most once a day and offers it in a banner. On by default (Gianfranco, 2026-10-25); the
@@ -154,3 +155,10 @@ PATCHSTORAGE_API_URL=os.environ.get('PATCHSTORAGE_API_URL', 'http://localhost/ap
 PATCHSTORAGE_PLATFORM_ID=os.environ.get('PATCHSTORAGE_PLATFORM_ID', 5027)
 PATCHSTORAGE_TARGET_ID=os.environ.get('PATCHSTORAGE_TARGET_ID', 5037)
 BLOKAS_ENABLED=bool(int(os.environ.get('BLOKAS_ENABLED', True)))
+
+# On pi-Stomp the "Report a problem" button reports to the pi-Stomp tracker: the MOD forum
+# is not where this hardware is supported, and a MOD beta-testing topic would misroute
+# every report. Set MOD_FEEDBACK_URL to point somewhere else for one build.
+FEEDBACK_URL = os.environ.get('MOD_FEEDBACK_URL') or _FROZEN_FEEDBACK_URL or (
+    "https://github.com/TreeFallSound/pi-stomp/issues" if BLOKAS_ENABLED else
+    "https://forum.mod.audio/c/beta-testing/41")

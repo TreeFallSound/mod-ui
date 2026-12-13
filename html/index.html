@@ -243,6 +243,30 @@ $('document').ready(function() {
         $('#patchstorage').hide()
     }
 
+    if (BLOKAS_ENABLED === 'true') {
+        // The MOD plugin store is filtered by bin_compat, which comes from the
+        // hardware descriptor at /etc/mod-hardware-descriptor.json. pi-Stomp has
+        // no such file, so the page sends bin_compat=Unknown and the API answers
+        // with no cloud plugins at all: the store would list only what is already
+        // installed. PatchStorage (platform 8046 / target 8280) is the store that
+        // actually serves this hardware, so hide this one rather than show an
+        // empty one. Revisit if pi-Stomp ever gets a descriptor with bin-compat.
+        $('#mod-cloud-plugins').hide()
+
+        // Control Chain is MOD's own footswitch/peripheral bus. pi-Stomp drives its
+        // LCD, encoders and switches directly, so this window can only ever say
+        // "no devices"; its update check also reaches download.mod.audio.
+        $('#mod-devices').hide()
+
+        // The whole settings screen is MOD-specific: every preference under
+        // /system/prefs and /system/exechange is written to /data, which does not
+        // exist on pi-Stomp (/home/pistomp/data does), buffer size restarts the
+        // wrong unit, and Backup & Restore shells out to mod-backup, which is not
+        // installed. Hiding the icon is what keeps those unreachable; the server
+        // routes themselves are untouched. See docs/settings-hidden.md.
+        $('#mod-settings').hide()
+    }
+
     if (PREFERENCES['plugins-folded'] == "true") {
         desktop.effectBox.effectBox('toggle')
     }
