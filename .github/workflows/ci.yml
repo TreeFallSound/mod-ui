@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ ps-1.13, feat/** ]
+    branches: [ main, feat/** ]
   pull_request:
 
 # Every step below calls a Makefile target. No test file is named here or in the

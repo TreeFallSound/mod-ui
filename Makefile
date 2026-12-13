@@ -22,7 +22,7 @@ PY_COMPILE_FILES = mod/host.py mod/session.py mod/webserver.py mod/sfzbuilder.py
 # of node. This form works with node 18 and later.
 JS_TEST_DIR = test/js
 
-.PHONY: test test-py test-js typecheck smoke compile utils clean-utils help
+.PHONY: test test-py test-js typecheck smoke compile utils clean-utils help node_modules
 
 ## test: run every check
 test: compile test-py test-js typecheck smoke
@@ -36,8 +36,12 @@ test-py:
 	$(PYTHON) -m unittest discover -s test -v
 
 ## test-js: run every JavaScript test under test/js/
-test-js:
+test-js: node_modules
 	cd $(JS_TEST_DIR) && $(NODE) --test
+
+# node_modules: what the tests under test/js/ import (jsdom, see package.json)
+node_modules: package.json
+	npm install
 
 ## typecheck: check the JSDoc types of the islands
 typecheck:
