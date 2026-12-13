@@ -256,9 +256,13 @@ class Session(object):
             self.host.open_connection_if_needed(ws)
             if self.recorder.recording:
                 ws.write_message("recording start %s" % self.recorder.filename)
-            # a "data_ready" sent before this socket was registered reached nobody, ask again
+            # a "data_ready" sent before this socket was registered reached nobody, ask again.
+            # Same dispatch as host.py's: a local (pi-stomp) or backgrounded socket must not be
+            # handed the pending ack, and the socket that takes it owes the echo.
             if not self.host.web_data_ready_ok:
-                ws.write_message("data_ready %i" % self.host.web_data_ready_counter)
+                if not getattr(ws, '_is_local', False) and not getattr(ws, '_is_background', False):
+                    ws._meter_ready = False
+                    ws.write_message("data_ready %i" % self.host.web_data_ready_counter)
             callback(True)
 
         # if this is the 1st socket, start ui session

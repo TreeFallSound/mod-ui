@@ -163,8 +163,26 @@ t=150ms  timer fires only if Chrome hasn't echoed → output_data_ready sent, st
 ```
 
 150ms is chosen to be safely above Chrome's 50ms JS echo debounce (`triggerDelayedReadyResponse`),
-so the timer never races a foreground ack in normal operation. When `client_hidden` is
-working, the timer is never armed (self-acknowledge fires in `msg_callback`).
+so the timer rarely races a foreground ack (a busy phone can still be late; a duplicate
+ack is harmless, see "Double-send protection"). When `client_hidden` is working, the timer
+is never armed (self-acknowledge fires in `msg_callback`).
+
+### Lost-ack recovery
+
+An ack can be outstanding with no client able to send it: the socket it was handed to
+never echoed, or it was sent before any browser was registered. Three recoveries cover
+this, all dispatched through `msg_callback`, so the local/background skip list applies
+to each:
+
+- **150 ms timer** (`host.py`, see above): asks mod-host to continue without the browser.
+- **On register** (`session.py` `websocket_opened`): a new browser is handed the pending
+  ack (`_meter_ready = False`) unless its socket is local or backgrounded.
+- **1 Hz stats callback** (`host.py` `statstimer_callback`): when the ack is still
+  outstanding 2 s after it was requested, `data_ready` is sent again to whichever client
+  can take it.
+
+The timer is the shortest, so it ends most stalls itself; the other two matter when
+the ack is lost after the browser was already registered.
 
 ### Double-send protection
 
