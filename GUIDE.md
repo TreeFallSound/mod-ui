@@ -1,6 +1,6 @@
 # mod-ui — the pi-stomp "ultimate" fork
 
-> This document is the single source of truth for *this* version of `mod-ui` — the one sitting at `/Users/cam/dev/mod-ui`, on branch `more-fixes`, with the PatchStorage integration. It is meant for Claude, Gemini, and any future coding agent that has to touch this code.
+> This document is the single source of truth for this fork of `mod-ui`, on branch `main`, with the PatchStorage integration. It is meant for Claude, Gemini, and any future coding agent that has to touch this code.
 
 ## What this repo is
 
@@ -12,9 +12,7 @@ This fork is customized for the **pi-stomp** guitar-pedal hardware platform. It 
 
 This branch is the accumulation of several feature/experimental branches that were merged together to make a single "do everything" target:
 
-- PatchStorage-based plugin/pedalboard store in the web UI
-- nested user pedalboard directories (`~/.pedalboards/<category>/<board>.pedalboard`)
-- output clipping indicator (WebSocket push) with mod-host meter flow-control fixes
+- PatchStorage-based plugin store in the web UI
 - WebSocket BPM/BBT rebroadcast between browser clients
 - local WebSocket clients (i.e. pi-stomp) skip meter flow-control and self-acknowledge `output_data_ready`
 - hardening around `param_set` / bypass when parameters do not exist
@@ -68,7 +66,7 @@ On the device these values are injected by the `mod-ui.service` in `pi-gen-pisto
 | `mod/webserver.py` | HTTP endpoints and pedalboard/config API |
 | `mod/settings.py` | Environment-based defaults (PatchStorage IDs live here) |
 | `utils/` | C/C++ helpers compiled into `libmod_utils.so` |
-| `utils/utils_lilv.cpp` | Plugin/pedalboard discovery via lilv; nested pedalboards added here |
+| `utils/utils_lilv.cpp` | Plugin/pedalboard discovery via lilv |
 | `utils/patchstorage.cpp` | C++ helpers for PatchStorage metadata |
 | `html/js/patchstorage.js` | Browser-side PatchStorage store UI and API client |
 | `docs/output-data-flow.md` | How `output_data_ready` / `data_finish` meter flow-control works |
@@ -87,31 +85,7 @@ The browser can open a **PatchStorage** tab to browse, install, update, and remo
 
 > Historical note: the original hardcoded IDs `5027`/`5037` were deleted by PatchStorage. This fork already moved to the current IDs (`8046`/`8280`) via the systemd environment.
 
-### 2. Nested pedalboard directories
-
-Upstream mod-ui / lilv only loads pedalboards that are **immediate children** of each LV2_PATH entry. We added a bounded directory walk in `utils/utils_lilv.cpp` so boards can live one level deeper, e.g.
-
-```
-~/.pedalboards/
-  Live/
-    FuzzSong.pedalboard/
-  Studio/
-    CleanPlate.pedalboard/
-```
-
-The walk is intentionally defensive:
-- max 2 levels deep
-- skips hidden dirs, `.git`, `node_modules`, `__pycache__`
-- only appends a sub-folder to `LV2_PATH` if it directly contains at least one `*.pedalboard` child
-- caps each directory scan at 1024 entries and warns once
-
-### 3. Output clipping indicator
-
-A WebSocket message `clip_status <label> <0|1>` is sent when an output clips or clears. This rides on the existing `monitor_audio_levels` infrastructure in `mod-host`, but uses a separate `POSTPONED_AUDIO_CLIP` event so it does not re-enable the expensive per-parameter stream that pi-stomp disabled. The frontend and pi-stomp can light an LED from this single message.
-
-See `docs/output-data-flow.md` for the full meter/flow-control handshake.
-
-### 4. Local WebSocket clients bypass meter flow-control
+### 2. Local WebSocket clients bypass meter flow-control
 
 `mod/session.py` treats clients marked as local (pi-stomp) differently from browser tabs: they self-acknowledge `data_ready`, avoiding the stall that can happen when a browser tab is not keeping up.
 
@@ -139,10 +113,6 @@ Any agent touching state-sync code should read `docs/output-data-flow.md` and th
 
 When pi-stomp sends a command to mod-ui over WebSocket, mod-ui broadcasts the resulting state change back to **all** clients, including the sender. pi-stomp has built echo-suppression machinery for some message types. If you add a new WebSocket-driven action, consider whether the sender needs to ignore its own echo.
 
-### Nested pedalboards vs. upstream
-
-The nested discovery is implemented in C++ inside `utils/utils_lilv.cpp`. It does **not** change how pedalboards are saved or how the manifest is parsed — it only changes which bundles are visible to lilv. Tests that run against the Python layer will not exercise this unless they also build `libmod_utils.so`.
-
 ## Features we talked about but did not build
 
 These came up in conversation and were either rejected or left as future work. Do not re-implement them without checking with the user.
@@ -159,9 +129,9 @@ We discussed bundling a baseline plugin set in the OS image and/or maintaining a
 
 `pistomp-recovery` had a `PedalboardFacet.remote_updates()` path that duplicated PatchStorage. The decision was to **remove** that and let PatchStorage own pedalboard content delivery. Recovery should keep only stamp/rollback/factory-reset for pedalboards.
 
-### 4. Input clipping indicator
+### Clipping indicators
 
-Output clipping is wired up; input clipping was discussed but not implemented. It would require monitoring `system:capture_*` or a dedicated `tinygain` plugin placed at the input.
+Neither input nor output clipping is reported to the browser or to pi-stomp. Output clipping needs `monitor_audio_clip` in mod-host; input clipping would need monitoring of `system:capture_*` or a gain plugin placed at the input.
 
 ### 5. Plugin "factory reset" / cache cap in recovery
 
@@ -188,7 +158,7 @@ A more discoverable/filterable store UI, dependency handling between plugin bund
 
 - Python: follow the existing style in `mod/`. No hard rule on type hints, but new files in recovery-related experiments used them.
 - C++: compiled with `-Wall -Wextra -Wshadow -std=gnu++0x`. Keep changes minimal; the file is large.
-- Commits are small and descriptive. The current branch is `more-fixes`.
+- Commits are small and descriptive. The working branch is `main`.
 - Do not run `git commit` / `git push` / `git rebase` unless explicitly asked.
 
 ## Common test commands

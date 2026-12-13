@@ -25,9 +25,9 @@ This document uses these technical names:
 
 ## 3. The problem
 
-The frontend has 17726 lines of JavaScript in 29 files.
+The frontend has about 25000 lines of JavaScript in 32 files.
 All of this code is in the global scope.
-The file `index.html` loads the code with 41 script elements.
+The file `index.html` loads the code with 51 script elements on a device, 52 on MOD Desktop.
 The order of these elements is important.
 
 The repository has no module system and no bundler.
@@ -472,7 +472,7 @@ the rules of the island the greater weight.
 
 The script elements in `index.html` use a `?v={{version}}` parameter.
 This parameter stops the browser from using an old file.
-We keep this parameter now. We do not change the 41 script elements.
+We keep this parameter now. We do not change the script elements.
 
 An island is different.
 The legacy code loads an island with a dynamic import, and the island makes its
@@ -494,7 +494,7 @@ We first accepted this risk. The risk became a fault on the device:
 `IslandStaticFileHandler` in `mod/webserver.py` now serves `html/js/app/` with
 `Cache-Control: no-cache` and an ETag. The browser asks each time and the server
 answers 304 when the file did not change.
-The 41 script elements of `index.html` do not change.
+The script elements of `index.html` do not change.
 
 ### 5.5 The checks
 

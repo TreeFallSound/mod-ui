@@ -58,15 +58,15 @@ Plugins are discovered at server startup from `~/.lv2` and the factory plugin di
 
 A **pedalboard** is a named file (`.pedalboard` bundle) containing the full canvas layout: which plugins are loaded, how they are wired, their parameter values, snapshot list, and hardware/MIDI assignments.
 
-Pedalboards live in `~/.pedalboards/` and can be nested one level deep into category subdirectories, e.g.:
+Pedalboards live in `~/.pedalboards/`, one bundle each:
 
 ```
 ~/.pedalboards/
-  Live/
-    FuzzSong.pedalboard/
-  Studio/
-    CleanPlate.pedalboard/
+  FuzzSong.pedalboard/
+  CleanPlate.pedalboard/
 ```
+
+A pedalboard inside a subdirectory of `~/.pedalboards/` is not listed; keep the bundles directly under it.
 
 The **Pedalboards** panel lists all your boards. Clicking one loads it; the current pedalboard is shown in the title bar. You can save, save-as, reset to last-saved state, or delete from this panel.
 
