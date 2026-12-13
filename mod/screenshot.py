@@ -10,7 +10,7 @@ import logging
 import time
 
 from tornado.ioloop import IOLoop
-from mod.settings import HTML_DIR, DEV_ENVIRONMENT, DEVICE_KEY, CACHE_DIR, DESKTOP
+from mod.settings import HTML_DIR, DEV_ENVIRONMENT, CACHE_DIR, DESKTOP
 from modtools.utils import get_pedalboard_info, get_plugin_info, get_plugin_gui
 
 INGEN_GRAPH_PROTOTYPE = 'http://drobilla.net/ns/ingen#GraphPrototype'
@@ -72,7 +72,7 @@ def generate_screenshot(bundle_path, callback):
     # regular run: sys.executable so a venv's Pillow is the one that takes the shot
     else:
         cmd = [sys.executable, '-m', 'modtools.pedalboard', 'take_screenshot', bundle_path, HTML_DIR, CACHE_DIR] + jobargs
-        if not DEV_ENVIRONMENT and DEVICE_KEY:  # if using a real MOD, setup niceness
+        if not DEV_ENVIRONMENT:  # a device runs mod-host in real time next to the render
             cmd = ['/usr/bin/nice', '-n', '+34'] + cmd
 
     started = time.time()
