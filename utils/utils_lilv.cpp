@@ -28,7 +28,7 @@
 #endif
 
 #ifdef WITH_EXTERNAL_UI_SUPPORT
-#include <lv2/lv2plug.in/ns/extensions/ui/ui.h>
+#include <lv2/ui/ui.h>
 #endif
 
 #include "sha1/sha1.h"
