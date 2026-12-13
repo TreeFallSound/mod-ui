@@ -89,11 +89,11 @@
     var TEMPLATES = {}
     SITEURL = '{{cloud_url}}'
     CLOUD_LABS_URL = '{{cloud_labs_url}}'
-    PATCHSTORAGE_ENABLED = '{{patchstorage_enabled}}'
+    PATCHSTORAGE_ENABLED = '{% if patchstorage_enabled %}true{% else %}false{% end %}'
     PATCHSTORAGE_API_URL = '{{patchstorage_api_url}}'
     PATCHSTORAGE_PLATFORM_ID = '{{patchstorage_platform_id}}'
     PATCHSTORAGE_TARGET_ID = '{{patchstorage_target_id}}'
-    BLOKAS_ENABLED = '{{blokas_enabled}}'
+    BLOKAS_ENABLED = '{% if blokas_enabled %}true{% else %}false{% end %}'
     PLUGINS_URL      = '{{plugins_url}}'
     PEDALBOARDS_URL  = '{{pedalboards_url}}'
     CONTROLCHAIN_URL = '{{controlchain_url}}'
@@ -300,6 +300,7 @@ $('document').ready(function() {
         $('#mod-online-pedalboards').hide()
         $('#mod-cloud-plugins').hide()
         $('#mod-settings').hide()
+        $('#mod-report').hide()
         $('#mod-status').hide()
         $('#mod-update').hide()
         $('#blokas-update').hide()
@@ -387,7 +388,10 @@ $('document').ready(function() {
     // end code for ajax loading bar
 
     // start of terms handling
-
+{% if blokas_enabled %}
+    // pi-stomp has no MOD online services: no Terms dialog, no usage statistics.
+    desktop.setupMatomo = function () {}
+{% else %}
     var terms = $('#mod-cloud-terms')
     if (PREFERENCES['cloud-terms-accepted'] !== undefined && (USING_MOD_DEVICE || PREFERENCES['cloud-terms-accepted'] === "true")) {
         if (CLOUD_TERMS_ACCEPTED) {
@@ -413,6 +417,7 @@ $('document').ready(function() {
         })
         terms.show()
     }
+{% end %}
 
     // end of terms handling
 

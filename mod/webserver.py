@@ -2308,11 +2308,11 @@ class TemplateHandler(TimelessRequestHandler):
             'feedback_url': FEEDBACK_URL,
             'bufferSize': get_jack_buffer_size(),
             'sampleRate': get_jack_sample_rate(),
-            'patchstorage_enabled': 'true' if PATCHSTORAGE_ENABLED else 'false',
+            'patchstorage_enabled': bool(PATCHSTORAGE_ENABLED),
             'patchstorage_api_url': PATCHSTORAGE_API_URL,
             'patchstorage_platform_id': PATCHSTORAGE_PLATFORM_ID,
             'patchstorage_target_id': PATCHSTORAGE_TARGET_ID,
-            'blokas_enabled': 'true' if BLOKAS_ENABLED else 'false',
+            'blokas_enabled': bool(BLOKAS_ENABLED),
             't3k_api_key': self.get_t3k_api_key()
         }
         return context
@@ -2368,7 +2368,7 @@ class TemplateHandler(TimelessRequestHandler):
             'bufferSize': get_jack_buffer_size(),
             'bufferSizes': get_allowed_buffer_sizes(),
             'sampleRate': get_jack_sample_rate(),
-            'blokas_enabled': 'true' if BLOKAS_ENABLED else 'false'
+            'blokas_enabled': bool(BLOKAS_ENABLED)
         }
         return context
 
