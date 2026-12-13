@@ -166,7 +166,7 @@ def install_bundles_in_tmp_dir(options, callback):
 
         # Delete old temp files
         for bundle in os.listdir(DOWNLOAD_TMP_DIR):
-            logging.warning(f'bundle: {bundle}, msg: {msg}')
+            logging.warning('bundle: %s, msg: %s' % (bundle, msg))
             shutil.rmtree(os.path.join(DOWNLOAD_TMP_DIR, bundle))
 
         resp = {
@@ -228,7 +228,7 @@ def install_package(filename, options, callback):
                 with tarfile.open(filename) as f:
                     bundlenames = f.getnames()
             except tarfile.ReadError as e:
-                logging.warning(f'tar file read error: {str(e)}')
+                logging.warning('tar file read error: %s' % str(e))
 
             for name in bundlenames:
                 if not any(s in name for s in ["/", "\\"]) and os.path.isdir(os.path.join(DOWNLOAD_TMP_DIR, name)):
@@ -239,7 +239,7 @@ def install_package(filename, options, callback):
         os.remove(filename)
         install_bundles_in_tmp_dir(options, callback)
     
-    logging.info(f'Installing: {filename}')
+    logging.info('Installing: %s' % filename)
     run_command(['tar','zxf', filename], DOWNLOAD_TMP_DIR, end_untar_pkgs)
 
 @gen.coroutine
