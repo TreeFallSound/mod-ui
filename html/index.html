@@ -229,89 +229,7 @@ $('document').ready(function() {
         $('#mod-status').show().statusTooltip('updatePosition')
     }
 
-    if ({{blokas_enabled}}) {
-
-        function do_blokas_update(silent = false) {
-            $.ajax({
-                type: 'GET',
-                url: '/apt/check',
-                success: function (resp) {
-                    if (!resp.current) {
-                        //if (!silent) { alert('Oops, something went wrong! 😔') }
-                        return false
-                    }
-                    
-                    if (!resp.latest) {
-                        if (!silent) { alert('Failed to get the latest available version! 😔\nMake sure your device is connected to the internet. 🌐') }
-                        return false
-                    }
-
-                    if (resp.latest == resp.current) {
-                        if (!silent) { alert(`Congrats! You have the latest version: ${resp.latest} 👍`) }
-                        return false
-                    }
-
-                    if (silent) {
-                        $('#blokas-update').statusTooltip('message', 'Update Available', true)
-                        $('#blokas-update').mouseover();
-                        setTimeout(function () {
-                            $('#blokas-update').mouseleave();
-                        }, 10000)
-                        return true
-                    }
-
-                    if (!confirm(`New version is available! 🤯 \nLatest version: ${resp.latest} \nCurrent version: ${resp.current} \nUpdate can take up to 10 minutes. \nContinue? 👌`))
-                        return
-                    
-                    $.ajax({
-                        type: 'GET',
-                        url: '/apt/upgrade',
-                        success: function (resp) {
-                            if (resp.error) {
-                                //alert('Oops, something went wrong! 😔')
-                                location.reload()
-                                return
-                            }
-                            location.reload()
-                        },
-                        error: function (xhr, status, error) {
-                            console.log(error)
-                            //alert('Oops, something went wrong! 😔')
-                            location.reload()
-                        },
-                        cache: false,
-                        dataType: 'json',
-                        timeout: 1000 * 300
-                    })
-
-                    desktop.blockUI(true)
-                },
-                error: function (xhr, status, error) {
-                    console.log(error)
-                    //alert('Oops, something went wrong! 😔')
-                },
-                cache: false,
-                dataType: 'json'
-            })
-        }
-
-        $('#mod-devices').hide()
-        $('#mod-online-pedalboards').hide()
-        $('#mod-cloud-plugins').hide()
-        $('#mod-settings').hide()
-        $('#mod-report').hide()
-        // The JACK period is set by /etc/default/jack, not from the browser
-        $('#mod-buffersize').hide()
-        $('#mod-status').hide()
-        $('#mod-update').hide()
-        $('#blokas-update').hide()
-        $('#blokas-update').statusTooltip()
-        $('#blokas-update').statusTooltip('message', 'Check for Updates', true)
-        $('#blokas-update').click(function () {
-            do_blokas_update()
-        })
-        do_blokas_update(false)
-
+    if (BLOKAS_ENABLED === 'true') {
         // disable all calls to domain moddevices.com
         $(document).ajaxSend(function (event, xhr, options) {
             if (options.url && !options.url.startsWith('/') && xhr.abort) {
@@ -321,7 +239,7 @@ $('document').ready(function() {
         })
     }
 
-    if (!{{patchstorage_enabled}}) {
+    if (PATCHSTORAGE_ENABLED !== 'true') {
         $('#patchstorage').hide()
     }
 
@@ -391,7 +309,9 @@ $('document').ready(function() {
     // start of terms handling
 {% if blokas_enabled %}
     // pi-stomp has no MOD online services: no Terms dialog, no usage statistics.
-    desktop.setupMatomo = function () {}
+    // The semicolon is not optional: the next statement starts with "(" (the mobile
+    // check IIFE below), and without it that call is parsed as calling this assignment.
+    desktop.setupMatomo = function () {};
 {% else %}
     var terms = $('#mod-cloud-terms')
     if (PREFERENCES['cloud-terms-accepted'] !== undefined && (USING_MOD_DEVICE || PREFERENCES['cloud-terms-accepted'] === "true")) {
@@ -969,7 +889,6 @@ $('document').ready(function() {
         <div id="patchstorage" class="icon" data-message="Patchstorage"></div>
         <div id="banks-saving">Auto saving banks...</div>
         <div id="mod-update" class="status icon"></div>
-        <div id="blokas-update" class="status icon mod-hidden"></div>
         <div id="mod-status" class="status icon mod-hidden"></div>
         <div id="mod-devices" class="status icon"></div>
         <div id="mod-settings" class="status icon mod-settings" data-message="Go to settings screen"></div>
