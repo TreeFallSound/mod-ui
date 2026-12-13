@@ -23,7 +23,10 @@ if [[ "${1:-}" == "--build-utils" ]]; then
     # Before modtools/: modtools/utils.py carries the ctypes layout of the structs in
     # libmod_utils.so, and a new layout read from the old library corrupts memory.
     echo "==> Building utils on device"
-    rsync -az --delete --exclude='*.o' --exclude='*.so' \
+    # Wipe the directory first: rsync --delete never removes *.o (they are excluded),
+    # so a stale object from a previous build would be linked into the new library.
+    ssh "${TARGET}" "rm -rf /tmp/mod-ui-utils"
+    rsync -az --exclude='*.o' --exclude='*.so' \
         utils/ "${TARGET}:/tmp/mod-ui-utils/"
     ssh "${TARGET}" "make -C /tmp/mod-ui-utils && cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
     # The source the installed library was built from, kept next to it (not in /tmp).
