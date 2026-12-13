@@ -191,6 +191,21 @@ class TestIndexTemplateKeepsTheSeamOffDevices(unittest.TestCase):
             self.assertEqual(result.returncode, 0,
                              'desktop=%s blokas=%s: %s' % (desktop, blokas, result.stderr.strip()))
 
+    def test_no_python_bool_reaches_the_script(self):
+        # {{name}} is substituted as text, so a Python bool renders True/False and the
+        # page dies with a ReferenceError partway through -- taking every statement after
+        # it with it, including the pi-Stomp hide block. The template has to branch with
+        # {% if %} or read one of the page's own string globals instead. Caught twice in
+        # production (blokas_enabled, then patchstorage_enabled), so pin the class.
+        for desktop, blokas in ((False, False), (True, False), (False, True)):
+            script = self._inline_script(desktop, blokas)
+            offenders = []
+            for i, line in enumerate(script.split('\n')):
+                code = line.split('//')[0]
+                if re.search(r'(?<![\w.$])(True|False|None)(?![\w$])', code):
+                    offenders.append('%d: %s' % (i + 1, line.strip()))
+            self.assertEqual(offenders, [], 'a Python literal reached the rendered script')
+
     def test_no_statement_is_continued_by_a_paren(self):
         # The class of mistake node --check cannot see: `a = function () {}` then
         # `(function () {})()` on a later line is valid syntax but a runtime

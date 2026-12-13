@@ -232,7 +232,10 @@ $('document').ready(function() {
         $('#mod-bypassLeft').hide()
         $('#mod-bypassRight').hide()
         $('#mod-update').hide()
-        if (!{{patchstorage_enabled}}) {
+        // PATCHSTORAGE_ENABLED is the page's own JS global, a string set near the top
+        // from a template branch. Substituting the Python value here instead renders
+        // True, which is a ReferenceError and stops the rest of this script.
+        if (PATCHSTORAGE_ENABLED !== 'true') {
             $('#pedalboard-info').find('.js-cloud').hide()
         }
 
