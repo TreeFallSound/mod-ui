@@ -4,7 +4,7 @@
 #
 # Usage:
 #   ./deploy.sh                 # sync Python + HTML, restart service
-#   ./deploy.sh --build-utils   # also rsync utils/ source, build on device, install .so
+#   ./deploy.sh --build-utils   # build libmod_utils.so on the device first (needed when utils/ changed)
 set -euo pipefail
 
 HOST="${PISTOMP_HOST:-pistomp.local}"
@@ -19,22 +19,41 @@ SITE_PACKAGES="${VENV}/lib/python${PYTHON_VERSION}/site-packages"
 
 echo "==> Deploying to ${TARGET} (Python ${PYTHON_VERSION})"
 
+if [[ "${1:-}" == "--build-utils" ]]; then
+    # Before modtools/: modtools/utils.py carries the ctypes layout of the structs in
+    # libmod_utils.so, and a new layout read from the old library corrupts memory.
+    echo "==> Building utils on device"
+    rsync -az --delete --exclude='*.o' --exclude='*.so' \
+        utils/ "${TARGET}:/tmp/mod-ui-utils/"
+    ssh "${TARGET}" "make -C /tmp/mod-ui-utils && cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
+    # The source the installed library was built from, kept next to it (not in /tmp).
+    rsync -az --delete --exclude='*.o' --exclude='*.so' \
+        utils/ "${TARGET}:${SITE_PACKAGES}/modtools/utils-src/"
+else
+    # The layout in utils/ must be the one the installed library was built from.
+    # rsync -c compares checksums; anything it would transfer means the library was
+    # built from different source.
+    DIFFERS="$(rsync -rcn --itemize-changes --exclude='*.o' --exclude='*.so' \
+        utils/ "${TARGET}:${SITE_PACKAGES}/modtools/utils-src/" | grep -v '^\.d' || true)"
+    if [[ -n "${DIFFERS}" ]]; then
+        echo "!! utils/ differs from the build installed on the device:" >&2
+        echo "${DIFFERS}" >&2
+        echo "   The installed libmod_utils.so may not match modtools/utils.py." >&2
+        echo "   Run ./deploy.sh --build-utils once; plain ./deploy.sh works again after it." >&2
+        exit 1
+    fi
+fi
+
 rsync -az --delete --exclude='__pycache__' --exclude='*.pyc' \
     mod/ "${TARGET}:${SITE_PACKAGES}/mod/"
 
 # Exclude libmod_utils.so: it is ARM64 and must be built on the device (see --build-utils).
 rsync -az --delete --exclude='__pycache__' --exclude='*.pyc' --exclude='libmod_utils.so' \
+    --exclude='utils-src/' \
     modtools/ "${TARGET}:${SITE_PACKAGES}/modtools/"
 
 rsync -az --delete \
     html/ "${TARGET}:${HTML_DIR}/"
-
-if [[ "${1:-}" == "--build-utils" ]]; then
-    echo "==> Building utils on device"
-    rsync -az --delete --exclude='*.o' --exclude='*.so' \
-        utils/ "${TARGET}:/tmp/mod-ui-utils/"
-    ssh "${TARGET}" "make -C /tmp/mod-ui-utils && cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
-fi
 
 echo "==> Restarting mod-ui"
 ssh "${TARGET}" "sudo systemctl restart mod-ui"
