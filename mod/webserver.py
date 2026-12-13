@@ -1048,6 +1048,10 @@ class SDKEffectUpdater(JsonRequestHandler):
             })
             return
 
+        # /effect/list is cached; the plugin's entry is stale after a refresh
+        global _plugins_list_cache
+        _plugins_list_cache = None
+
         data = {
             'ok'       : True,
             'removed'  : [uri],
