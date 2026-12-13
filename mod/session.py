@@ -450,12 +450,14 @@ class Session(object):
     def msg_callback(self, msg):
         is_output_set = msg.startswith("output_set ")
         is_data_ready = msg.startswith("data_ready ")
+        # per-plugin CPU load, pushed while the browser's CPU panel is open
+        is_cpu_load = msg.startswith("plugin_cpu_load ")
         any_non_local_received = False
         for ws in self.websockets:
             if getattr(ws, '_is_local', False):
-                if is_output_set or is_data_ready:
+                if is_output_set or is_data_ready or is_cpu_load:
                     continue
-            elif is_output_set:
+            elif is_output_set or is_cpu_load:
                 if getattr(ws, '_is_background', False) or not getattr(ws, '_meter_ready', True):
                     continue
             elif is_data_ready:
