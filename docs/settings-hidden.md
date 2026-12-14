@@ -6,8 +6,10 @@ device bus that only MOD images have. They are hidden in the browser rather than
 deleted: the server routes stay as upstream wrote them, so the diff against upstream
 stays small and turning one back on is a one-line change.
 
-The list lives in one block in `html/index.html`, guarded by `BLOKAS_ENABLED`
-(`true` on pi-Stomp, set by `pi-gen-pistomp`'s `mod-ui.service`).
+Most of the list lives in one block in `html/index.html`, guarded by `BLOKAS_ENABLED`
+(`true` on pi-Stomp, set by `pi-gen-pistomp`'s `mod-ui.service`). The exception is the
+Tone3000 entry at the end, which is gated where it is built rather than on the main page,
+because it appears inside each plugin's file selector.
 
 ## Hidden, and why
 
@@ -54,6 +56,33 @@ the store at a different compatibility value.
 MOD's peripheral bus. pi-Stomp drives its LCD, encoders and switches directly, so the
 window can only report no devices. Its firmware check also reaches
 `download.mod.audio`.
+
+### Tone3000 entry (`Browse tones`, `.file-list-btn-t3k`)
+
+The merge brings upstream's Tone3000 integration: a "Browse tones" row and a T3K button
+on NAM-model, cabinet/IR ports, which open TONE3000's OAuth popup and download the
+selected model into `user-files/NAM Models`.
+
+Three things are needed before that can be offered:
+
+| Needed | Who provides it | State here |
+|---|---|---|
+| Publishable key (`t3k_pub_…`, the OAuth `client_id`) | the vendor, once per product | not configured |
+| Registered `redirect_uri` | agreed with TONE3000 | the device origin is user-variable (`pistomp.local`, a LAN IP, port 80) |
+| Commercial agreement | TONE3000 | required for a company's hardware; sign-off comes before release |
+
+With no key, `get_t3k_api_key()` returns empty, so `t3k_available()` is false and the
+entry points are not built at all (`parameter.t3k` in `html/js/modgui.js` drives both the
+button and the row). This is a removal, not a disabled control: leaving the button and
+ending on the splash's "No Tone3000 API key is configured on the system" is the bug this
+avoids. `T3KIntegration.startSelectFlow` also returns immediately, so a stale reference
+cannot open the popup.
+
+`T3K_ENABLED` (`mod/settings.py`, default `1`) is the build's own switch on top of that:
+the entry appears only when the switch is on **and** a key resolves. Pin
+`T3K_ENABLED=0` in `mod-ui.service` to keep it off even after a key is added. The splash
+copy is still upstream's ("MOD Audio … friends at Starless", MOD's logo), so the page
+must be rebranded before the feature is turned on. See issue #264.
 
 ## Changed, not hidden
 

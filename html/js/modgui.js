@@ -30,6 +30,13 @@ function supportsT3K(parameter) {
     return parameter.fileTypes.some(type => type == 'nammodel' || type == 'cabsim' || type == 'ir')
 }
 
+// Whether this build offers the Tone3000 entry at all. The page's T3K_ENABLED global is the
+// server's answer: T3K_ENABLED is set, and a publishable key is configured. It is a string,
+// like BLOKAS_ENABLED. Undefined (pedalboard.html, allguis.html, the SDK) counts as off.
+function t3kAvailable() {
+    return window.T3K_ENABLED === 'true'
+}
+
 function loadFileTypesList(parameter, dummy, callback) {
     var files = []
 
@@ -45,8 +52,10 @@ function loadFileTypesList(parameter, dummy, callback) {
                 'icon': '<i class="icon-preset mod-select-path-icon"></i>' // box
             })
         }
-        // check if parameters can be suported by T3K
-        parameter.t3k = supportsT3K(parameter)
+        // check if parameters can be suported by T3K, and that this build offers it:
+        // this one flag drives both the file-selector button ({{#t3k}} in
+        // resources/settings.html) and the "Browse tones" entry in the list below.
+        parameter.t3k = t3kAvailable() && supportsT3K(parameter)
         if (parameter.t3k) {
             // this parameter can be downloaded from T3K
             files.push({

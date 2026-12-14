@@ -4807,6 +4807,12 @@ function T3KIntegration(pedalboard, pubKey) {
     }
 
     this.startSelectFlow = function(effect, parameter, skipAuthCheck) {
+        // The entry points are hidden when Tone3000 is off (t3kAvailable, modgui.js), so
+        // this only runs if something reaches it another way. Keep it inert rather than
+        // opening the splash, which would only report that no key is configured.
+        if (!t3kAvailable())
+            return
+
         const hasApiKey = pubKey && pubKey.length > 0
 
         if (!skipAuthCheck || !hasApiKey) {

@@ -50,7 +50,7 @@ from mod.settings import (DESKTOP, DESKTOP_UPDATE_CHECK, DESKTOP_PLATFORM, LOG, 
                           DEFAULT_PEDALBOARD, DEFAULT_SNAPSHOT_NAME, DATA_DIR, KEYS_PATH, USER_FILES_DIR, RECORDINGS_DIR,
                           FAVORITES_JSON_FILE, PREFERENCES_JSON_FILE, USER_ID_JSON_FILE,
                           PATCHSTORAGE_ENABLED, PATCHSTORAGE_API_URL, PATCHSTORAGE_PLATFORM_ID, PATCHSTORAGE_TARGET_ID, BLOKAS_ENABLED,
-                          FEEDBACK_URL, API_KEY, TONE3000_CLIENT_ID,
+                          FEEDBACK_URL, API_KEY, TONE3000_CLIENT_ID, T3K_ENABLED,
                           DEV_HOST, UNTITLED_PEDALBOARD_NAME, MODEL_CPU, MODEL_TYPE)
 
 from mod import (
@@ -2211,6 +2211,15 @@ class TemplateHandler(TimelessRequestHandler):
 
         return api_key or ''
 
+    def t3k_available(self, api_key=None):
+        # Two independent conditions, and both must hold. The switch (T3K_ENABLED) is the
+        # build's decision; the publishable key is what makes the OAuth popup work at all.
+        # Without a key the entry points open a splash that only says no key is configured,
+        # so they are not offered: the button is removed, not disabled.
+        if api_key is None:
+            api_key = self.get_t3k_api_key()
+        return bool(T3K_ENABLED) and bool(api_key)
+
     def index(self):
         user_id = safe_json_load(USER_ID_JSON_FILE, dict)
 
@@ -2228,6 +2237,7 @@ class TemplateHandler(TimelessRequestHandler):
             fullpbname += " - " + prname
 
         hwdesc = get_hardware_descriptor()
+        t3k_api_key = self.get_t3k_api_key()
 
         context = {
             'default_icon_template': default_icon_template,
@@ -2271,7 +2281,8 @@ class TemplateHandler(TimelessRequestHandler):
             'patchstorage_platform_id': PATCHSTORAGE_PLATFORM_ID,
             'patchstorage_target_id': PATCHSTORAGE_TARGET_ID,
             'blokas_enabled': bool(BLOKAS_ENABLED),
-            't3k_api_key': self.get_t3k_api_key()
+            't3k_api_key': t3k_api_key,
+            't3k_enabled': self.t3k_available(t3k_api_key)
         }
         return context
 

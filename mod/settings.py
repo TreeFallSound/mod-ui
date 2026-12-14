@@ -156,6 +156,12 @@ PATCHSTORAGE_PLATFORM_ID=os.environ.get('PATCHSTORAGE_PLATFORM_ID', 5027)
 PATCHSTORAGE_TARGET_ID=os.environ.get('PATCHSTORAGE_TARGET_ID', 5037)
 BLOKAS_ENABLED=bool(int(os.environ.get('BLOKAS_ENABLED', True)))
 
+# Tone3000 (T3K) browse/download entry points in the plugin file selectors. The feature also
+# needs a publishable key (TONE3000_CLIENT_ID, API_KEY dir, or user prefs); this switch is the
+# way to keep it off even when a key is present. Shipping requires a TONE3000 commercial
+# agreement, so pi-Stomp pins it off in its unit. See docs/settings-hidden.md.
+T3K_ENABLED=bool(int(os.environ.get('T3K_ENABLED', True)))
+
 # On pi-Stomp the "Report a problem" button reports to the pi-Stomp tracker: the MOD forum
 # is not where this hardware is supported, and a MOD beta-testing topic would misroute
 # every report. Set MOD_FEEDBACK_URL to point somewhere else for one build.

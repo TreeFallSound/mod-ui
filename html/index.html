@@ -111,6 +111,9 @@
     var PREFERENCES = {{preferences}}
     var ADDRESSING_PAGES = {{addressing_pages}}
     var T3K_API_KEY = '{{t3k_api_key}}'
+    // Effective Tone3000 availability: T3K_ENABLED on the server AND a publishable key.
+    // A string, like BLOKAS_ENABLED, because it is read by string comparison in JS.
+    var T3K_ENABLED = '{% if t3k_enabled %}true{% else %}false{% end %}'
     var DEBUG = true;
     if (!DEBUG) {
         console = console || {}
