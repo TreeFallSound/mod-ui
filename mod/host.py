@@ -2417,6 +2417,9 @@ class Host(object):
 
         self.bank_id = bank_id if bank_id is not None else self.first_user_bank
         self.connections = []
+        for port in self.midiports:
+            # The device choice is global, the wiring of an absent device is per board.
+            del port[2][:]
         self.addressings.clear()
         self.mapper.clear()
         self.init_plugins_data()
@@ -2827,6 +2830,8 @@ class Host(object):
         for ports in removed_connections:
             self.connections.remove(ports)
             self.msg_callback("disconnect %s %s" % (ports[0], ports[1]))
+        for _, _, conns in self.midiports:
+            conns[:] = [c for c in conns if instance not in (c[0].rsplit("/",1)[0], c[1].rsplit("/",1)[0])]
 
         self.msg_callback("remove %s" % (instance))
         callback(ok)
@@ -3958,14 +3963,25 @@ class Host(object):
             self.midiports.append([storedsymbol, storedtitle, []])
 
         # try to find old devices that are not available right now
+        inuse = [n for _, alias, _ in self.midiports for n in alias.split(";")]
+        taken = set(curmidisymbols) | set(mappedNewMidiIns.values()) | set(mappedNewMidiOuts.values())
+
+        def unused(symbol):
+            # Another device may hold the absent device's old number. JACK never
+            # reuses a number, so go far above the ones it hands out.
+            base, n = symbol.split(":",1)[-1].rsplit("_",1)[0], 100
+            while symbol.split(":",1)[-1] in taken:
+                symbol, n = "%s_%d" % (base, n), n + 1
+            taken.add(symbol.split(":",1)[-1])
+            return symbol
+
         for symbol, name in mappedOldMidiIns.items():
-            if symbol.split(":",1)[-1] in curmidisymbols:
+            if name in inuse or name in mappedNewMidiIns or name in mappedNewMidiOuts:
                 continue
-            if name in mappedNewMidiOuts.keys():
-                continue
+            symbol = unused(symbol)
             # found it
             if name in mappedOldMidiOuts2.keys():
-                outsymbol   = mappedOldMidiOuts2[name]
+                outsymbol   = unused(mappedOldMidiOuts2[name])
                 storedtitle = name+";"+name
                 if ":" in symbol:
                     storedsymbol = "%s;%s" % (symbol, outsymbol)
@@ -4490,21 +4506,29 @@ class Host(object):
             port_from = "/graph/%s" % c['source']
             port_to   = "/graph/%s" % c['target']
 
+            try:
+                port_from_2 = self._fix_host_connection_port(port_from)
+                port_to_2   = self._fix_host_connection_port(port_to)
+            except:
+                continue
+
             if doConnectionNow:
-                try:
-                    port_from_2 = self._fix_host_connection_port(port_from)
-                    port_to_2   = self._fix_host_connection_port(port_to)
-                except:
-                    continue
                 self.send_notmodified("connect %s %s" % (port_from_2, port_to_2))
                 self.connections.append((port_from, port_to))
                 self.msg_callback("connect %s %s" % (port_from, port_to))
+                continue
 
-            elif aliasname1 is not None or aliasname2 is not None:
-                for port_symbol, port_alias, port_conns in self.midiports:
-                    port_alias = port_alias.split(";",1) if ";" in port_alias else [port_alias]
-                    if aliasname1 in port_alias or aliasname2 in port_alias:
-                        port_conns.append((port_from, port_to))
+            # The device is absent: keep the arc with it, under the symbol it has now.
+            for port_symbol, port_alias, port_conns in self.midiports:
+                nodes = ["/graph/" + p.split(":",1)[-1] for p in port_symbol.split(";")]
+                if aliasname1 not in mappedNewMidiIns and aliasname1 in port_alias.split(";"):
+                    port_from = nodes[0]
+                elif aliasname2 not in mappedNewMidiOuts and aliasname2 in port_alias.split(";"):
+                    port_to = nodes[-1]
+                else:
+                    continue
+                port_conns.append((port_from, port_to))
+                break
 
     def save(self, title, asNew, callback):
         # Save over existing bundlepath
@@ -4662,10 +4686,11 @@ class Host(object):
                     midiportsIn.append(port_symbol)
                     midiportAlias[port_symbol] = port_alias
 
-        # Arcs (connections)
+        # Arcs (connections), with those of absent devices
+        connections = self.connections + [c for _, _, conns in self.midiports for c in conns]
         arcs = ""
         index = 0
-        for port_from, port_to in self.connections:
+        for port_from, port_to in connections:
             index += 1
             arcs += """
 _:b%i
@@ -5057,8 +5082,8 @@ _:b%i
        self.pedalboard_size[0], self.pedalboard_size[1], PEDALBOARD_FORMAT_VERSION, self.pedalboard_version)
 
         # Arcs (connections)
-        if len(self.connections) > 0:
-            args = (" ,\n              _:b".join(tuple(str(i+1) for i in range(len(self.connections)))))
+        if len(connections) > 0:
+            args = (" ,\n              _:b".join(tuple(str(i+1) for i in range(len(connections)))))
             pbdata += "    ingen:arc _:b%s ;\n" % args
 
         # Blocks (plugins)
