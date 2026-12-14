@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2012-2023 MOD Audio UG
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""
+Hardware MIDI wiring across hotplug, board loads and saves.
+
+Runs the real Host load / hotplug / save code against a fake JACK. The native
+utils library is replaced by a stub, so no JACK, lilv or mod-host is needed.
+"""
+
+import os
+import re
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+if "modtools.utils" not in sys.modules:
+    stub = types.ModuleType("modtools.utils")
+    stub.__getattr__ = lambda name: mock.MagicMock(name=name)
+    sys.modules["modtools.utils"] = stub
+
+import mod.host as H
+
+LK = "Launchkey"
+UM = "UM-2"
+
+
+class Jack:
+    def __init__(self):
+        self.ports = {}  # name -> (alias, isOutput)
+        self.edges = set()
+
+    def hw(self, isAudio, isOutput):
+        return [n for n, (_, o) in self.ports.items() if o == isOutput and not isAudio]
+
+    def connect(self, a, b):
+        self.edges.add((a, b))
+        return True
+
+    def disconnect(self, a, b):
+        self.edges.discard((a, b))
+        return True
+
+
+class HostMidiWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.jack = J = Jack()
+        self.boards = {}
+        patcher = mock.patch.multiple(H,
+            get_jack_hardware_ports=J.hw,
+            get_jack_port_alias=lambda n: J.ports.get(n, (None,))[0],
+            midi_port_alias_to_name=lambda alias, _: alias,
+            connect_jack_ports=J.connect,
+            disconnect_jack_ports=J.disconnect,
+            charPtrToString=lambda s: s,
+            get_pedalboard_info=lambda path: self.boards[path],
+            save_last_bank_and_pedalboard=lambda *a: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        h = self.host = H.Host.__new__(H.Host)
+        h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
+        h.pedalboard_teleports_gen = 0
+        h.msg_callback = h.send_notmodified = lambda *a, **k: None
+        h.load_pb_plugins = h.load_pb_snapshots = h.load_pb_parameters = lambda *a: None
+        h.snapshot_clear = lambda: None
+        h.addressings = mock.MagicMock()
+        h.mapper = H.InstanceIdMapper()
+        h.midiports, h.connections = [], []
+        h.midi_aggregated_mode = h.midi_loopback_enabled = h.first_pedalboard = False
+        h.midi_loopback_port = None
+        h.jack_external_prefix, h.jack_usbgadget_prefix = "mod-external", "mod-usbgadget_"
+        h.first_user_bank, h.current_pedalboard_snapshot_id = 1, 0
+        h.transport_sync, h.transport_bpb, h.transport_bpm, h.transport_rolling = "none", 4, 120, False
+        h.set_transport_bpb = h.set_transport_bpm = h.set_transport_rolling = lambda *a: None
+        h.hasSerialMidiIn = h.hasSerialMidiOut = False
+        h.audioportsIn = h.audioportsOut = h.cvportsIn = h.cvportsOut = []
+        h.descriptor = {}
+        h.init_plugins_data()
+
+    # -- helpers ------------------------------------------------------------------
+
+    def board(self, path, ins, arcs):
+        self.boards[path] = {
+            'title': path, 'width': 0, 'height': 0, 'version': 0,
+            'midi_separated_mode': True, 'midi_loopback': False,
+            'hardware': {'midi_ins': [{'symbol': s, 'name': n} for s, n in ins], 'midi_outs': []},
+            'connections': [{'source': s, 'target': t} for s, t in arcs],
+            'plugins': [], 'timeInfo': {'available': False},
+        }
+
+    def load(self, path, *instances):
+        self.host.reset(None, lambda ok: None)
+        for i in instances:
+            self.host.mapper.get_id("/graph/" + i)
+        self.host.load(path)
+
+    def plug(self, port, alias):
+        self.jack.ports[port] = (alias, False)
+        self.host._handle_port_appeared(port, False, 0)
+
+    def unplug(self, port):
+        del self.jack.ports[port]
+        self.jack.edges = {e for e in self.jack.edges if port not in e}
+        self.host.jack_port_deleted(port)
+
+    def saved(self):
+        """Returns ({symbol: device name}, [arcs]) as written to the .ttl."""
+        d = tempfile.mkdtemp()
+        self.host.save_state_mainfile(d, "T", "T")
+        with open(os.path.join(d, "T.ttl")) as fh:
+            ttl = fh.read()
+        devices = dict(re.findall(r'lv2:name "([^"]*)" ;\s*lv2:portProperty \S+ ;\s*lv2:symbol "(midi_\w+)"', ttl))
+        arcs = re.findall(r"ingen:tail <([^>]*)> ;\s*ingen:head <([^>]*)>", ttl)
+        return {s: n for n, s in devices.items()}, arcs
+
+    # -- stories ------------------------------------------------------------------
+
+    def test_input_only_device_replugged_twice_keeps_its_wiring(self):
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        self.jack.ports["system:midi_capture_2"] = (LK, False)
+        self.load("/synth", "synth")
+
+        # JACK never reuses a MIDI port number
+        self.unplug("system:midi_capture_2")
+        self.plug("system:midi_capture_3", LK)
+        self.unplug("system:midi_capture_3")
+        self.plug("system:midi_capture_4", LK)
+
+        self.assertIn(("system:midi_capture_4", "effect_0:in"), self.jack.edges)
+        self.assertEqual(self.saved(), ({"midi_capture_4": LK}, [("midi_capture_4", "synth/in")]))
+
+
+if __name__ == "__main__":
+    unittest.main()

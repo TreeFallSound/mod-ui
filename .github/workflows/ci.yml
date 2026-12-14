@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install what mod/host.py imports
+        run: pip install tornado Pillow
       - name: Check that the server files parse
         run: make compile
       - name: Install what the Python tests import

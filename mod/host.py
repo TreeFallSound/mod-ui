@@ -677,7 +677,7 @@ class Host(object):
 
                 if len(split) == 1:
                     oldnode = "/graph/" + port_symbol.split(":",1)[-1]
-                    port_symbol = name
+                    split[0] = name
                 elif isOutput:
                     oldnode = "/graph/" + split[1].split(":",1)[-1]
                     split[1] = name
