@@ -122,7 +122,10 @@ deploy() {
     # Last, so a failure above cannot leave new bindings (already synced) with an old
     # library. The source it was built from is kept next to it, not in /tmp.
     if [[ "${build_utils}" == "--build-utils" ]]; then
-        remote "cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/"
+        # Rename over the old library, never write into it: the running mod-ui has it
+        # mapped, and rewriting a mapped library in place crashes it (SIGSEGV).
+        remote "cp /tmp/mod-ui-utils/libmod_utils.so ${SITE_PACKAGES}/modtools/libmod_utils.so.new \
+            && mv -f ${SITE_PACKAGES}/modtools/libmod_utils.so.new ${SITE_PACKAGES}/modtools/libmod_utils.so"
         rsync -az --delete --exclude='*.o' --exclude='*.so' \
             utils/ "${TARGET}:${SITE_PACKAGES}/modtools/utils-src/"
     fi
