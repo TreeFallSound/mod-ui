@@ -22,7 +22,7 @@ PY_COMPILE_FILES = mod/host.py mod/session.py mod/webserver.py mod/sfzbuilder.py
 # of node. This form works with node 18 and later.
 JS_TEST_DIR = test/js
 
-.PHONY: test test-py test-js typecheck smoke compile utils clean-utils help node_modules
+.PHONY: test test-py py-deps test-js typecheck smoke compile utils clean-utils help node_modules
 
 ## test: run every check
 test: compile test-py test-js typecheck smoke
@@ -34,6 +34,10 @@ compile:
 ## test-py: run every Python test under test/
 test-py:
 	$(PYTHON) -m unittest discover -s test -v
+
+## py-deps: install what the Python tests import (the device runs tornado 4.3, which does not import on 3.10+)
+py-deps:
+	$(PYTHON) -m pip install 'tornado>=6,<7'
 
 ## test-js: run every JavaScript test under test/js/
 test-js: node_modules
