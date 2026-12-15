@@ -1599,6 +1599,12 @@ class ServerWebSocket(websocket.WebSocketHandler):
             value = float(data[1])
             SESSION.ws_parameter_set(port, value, self)
 
+        elif cmd == "param_perform":
+            data  = data[1].split(" ",2)
+            port  = data[0]
+            value = float(data[1])
+            SESSION.ws_parameter_perform(port, value, self)
+
         elif cmd == "patch_get":
             data = data[1].split(" ",2)
             inst = data[0]
