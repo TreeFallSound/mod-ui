@@ -1388,6 +1388,7 @@ class EffectPresetLoad(JsonRequestHandler):
         uri = self.get_argument('uri')
 
         abort_catcher = SESSION.host.abort_previous_loading_progress("web EffectPresetLoad")
+        SESSION.host.mark_edited(True)
         ok = yield gen.Task(SESSION.host.preset_load_gen_helper, instance, uri, False, abort_catcher)
 
         if not ok:
@@ -2328,6 +2329,8 @@ class PedalboardTransportSetSyncMode(JsonRequestHandler):
 class SnapshotSave(JsonRequestHandler):
     def post(self):
         ok = SESSION.host.snapshot_save()
+        if ok:
+            SESSION.host.snapshot_edited = False
         SESSION.host.save_snapshots_to_disk()
         self.write(ok)
 
@@ -2338,6 +2341,7 @@ class SnapshotSaveAs(JsonRequestHandler):
         title = self.get_argument('title')
         idx   = SESSION.host.snapshot_saveas(title)
         title = SESSION.host.snapshot_name(idx)
+        SESSION.host.snapshot_edited = False
 
         yield gen.Task(SESSION.host.hmi_report_ss_name_if_current, idx)
 
