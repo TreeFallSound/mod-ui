@@ -670,6 +670,9 @@ class Host(object):
         if not isOutput:
             connect_jack_ports(name, "mod-host:midi_in")
 
+        if name.startswith("system:"):
+            self._move_absent_midi_port(name, alias)
+
         for i in range(len(self.midiports)):
             port_symbol, port_alias, port_conns = self.midiports[i]
             if alias == port_alias or (";" in port_alias and alias in port_alias.split(";",1)):
@@ -716,6 +719,28 @@ class Host(object):
             self.connections.append(connection)
             self.msg_callback("connect %s %s" % (connection[0], connection[1]))
             port_conns.pop(i)
+
+    def _unused_midi_symbol(self, symbol, taken):
+        # Another device may hold the absent device's old number. JACK never
+        # reuses a number, so go far above the ones it hands out.
+        base, n = symbol.split(":",1)[-1].rsplit("_",1)[0], 100
+        while symbol.split(":",1)[-1] in taken:
+            symbol, n = "%s_%d" % (base, n), n + 1
+        taken.add(symbol.split(":",1)[-1])
+        return symbol
+
+    def _move_absent_midi_port(self, name, alias):
+        # JACK can give a new port the number an absent device kept from an older session.
+        taken = set(p.split(":",1)[-1] for s, _, _ in self.midiports for p in s.split(";"))
+        for port in self.midiports:
+            split = port[0].split(";")
+            if name not in split or alias in port[1].split(";"):
+                continue
+            node = name.split(":",1)[-1]
+            newnode = self._unused_midi_symbol(node, taken)
+            split[split.index(name)] = "system:" + newnode
+            port[0] = ";".join(split)
+            port[2][:] = [tuple("/graph/" + newnode if p == "/graph/" + node else p for p in c) for c in port[2]]
 
     def jack_port_deleted(self, name):
         name = charPtrToString(name)
@@ -3966,22 +3991,13 @@ class Host(object):
         inuse = [n for _, alias, _ in self.midiports for n in alias.split(";")]
         taken = set(curmidisymbols) | set(mappedNewMidiIns.values()) | set(mappedNewMidiOuts.values())
 
-        def unused(symbol):
-            # Another device may hold the absent device's old number. JACK never
-            # reuses a number, so go far above the ones it hands out.
-            base, n = symbol.split(":",1)[-1].rsplit("_",1)[0], 100
-            while symbol.split(":",1)[-1] in taken:
-                symbol, n = "%s_%d" % (base, n), n + 1
-            taken.add(symbol.split(":",1)[-1])
-            return symbol
-
         for symbol, name in mappedOldMidiIns.items():
             if name in inuse or name in mappedNewMidiIns or name in mappedNewMidiOuts:
                 continue
-            symbol = unused(symbol)
+            symbol = self._unused_midi_symbol(symbol, taken)
             # found it
             if name in mappedOldMidiOuts2.keys():
-                outsymbol   = unused(mappedOldMidiOuts2[name])
+                outsymbol   = self._unused_midi_symbol(mappedOldMidiOuts2[name], taken)
                 storedtitle = name+";"+name
                 if ":" in symbol:
                     storedsymbol = "%s;%s" % (symbol, outsymbol)

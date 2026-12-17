@@ -160,6 +160,18 @@ class HostMidiWiringTest(unittest.TestCase):
         self.plug("system:midi_capture_3", LK)
         self.assertEqual({a for a, b in self.jack.edges if b == "effect_0:in"}, {"system:midi_capture_3"})
 
+    def test_plugged_device_given_an_absent_devices_number_keeps_its_wiring(self):
+        self.board("/synth", [("midi_capture_5", LK), ("midi_capture_2", UM)], [("midi_capture_2", "synth/in")])
+        self.load("/synth", "synth")
+
+        self.plug("system:midi_capture_5", UM)
+        self.unplug("system:midi_capture_5")
+        self.plug("system:midi_capture_6", UM)
+
+        self.assertIn(("system:midi_capture_6", "effect_0:in"), self.jack.edges)
+        self.assertEqual(self.saved(), ({"midi_capture_6": UM, "midi_capture_100": LK},
+                                        [("midi_capture_6", "synth/in")]))
+
     def test_reloading_while_absent_wires_once(self):
         self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
         for _ in range(3):
