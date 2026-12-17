@@ -133,6 +133,62 @@ class HostMidiWiringTest(unittest.TestCase):
         self.assertIn(("system:midi_capture_4", "effect_0:in"), self.jack.edges)
         self.assertEqual(self.saved(), ({"midi_capture_4": LK}, [("midi_capture_4", "synth/in")]))
 
+    def test_absent_device_wiring_is_saved_and_applied_on_plug(self):
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        self.load("/synth", "synth")
+
+        self.assertEqual(self.saved(), ({"midi_capture_2": LK}, [("midi_capture_2", "synth/in")]))
+        self.plug("system:midi_capture_5", LK)
+        self.assertIn(("system:midi_capture_5", "effect_0:in"), self.jack.edges)
+
+    def test_unplugged_device_wiring_is_saved(self):
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        self.jack.ports["system:midi_capture_2"] = (LK, False)
+        self.load("/synth", "synth")
+        self.unplug("system:midi_capture_2")
+
+        self.assertEqual(self.saved(), ({"midi_capture_2": LK}, [("midi_capture_2", "synth/in")]))
+
+    def test_absent_device_keeps_wiring_when_another_device_has_its_number(self):
+        self.jack.ports["system:midi_capture_2"] = (UM, False)
+        self.host.midiports = [["system:midi_capture_2", UM, []]]
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        self.load("/synth", "synth")
+
+        self.assertEqual(self.saved(), ({"midi_capture_2": UM, "midi_capture_100": LK},
+                                        [("midi_capture_100", "synth/in")]))
+        self.plug("system:midi_capture_3", LK)
+        self.assertEqual({a for a, b in self.jack.edges if b == "effect_0:in"}, {"system:midi_capture_3"})
+
+    def test_plugged_device_given_an_absent_devices_number_keeps_its_wiring(self):
+        self.board("/synth", [("midi_capture_5", LK), ("midi_capture_2", UM)], [("midi_capture_2", "synth/in")])
+        self.load("/synth", "synth")
+
+        self.plug("system:midi_capture_5", UM)
+        self.unplug("system:midi_capture_5")
+        self.plug("system:midi_capture_6", UM)
+
+        self.assertIn(("system:midi_capture_6", "effect_0:in"), self.jack.edges)
+        self.assertEqual(self.saved(), ({"midi_capture_6": UM, "midi_capture_100": LK},
+                                        [("midi_capture_6", "synth/in")]))
+
+    def test_reloading_while_absent_wires_once(self):
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        for _ in range(3):
+            self.load("/synth", "synth")
+        self.plug("system:midi_capture_3", LK)
+
+        self.assertEqual(self.host.connections, [("/graph/midi_capture_3", "/graph/synth/in")])
+
+    def test_switching_board_while_absent_drops_old_wiring(self):
+        self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
+        self.board("/other", [], [])
+        self.load("/synth", "synth")
+        self.load("/other", "synth")
+        self.plug("system:midi_capture_3", LK)
+
+        self.assertEqual((self.host.connections, self.saved()[1]), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()
