@@ -144,7 +144,9 @@ static void JackPortRegistration(jack_port_id_t port_id, int reg, void*)
         {
             if (strncmp(port_name, "system:midi_", 12) != 0 &&
                 strncmp(port_name, JACK_EXTERNAL_PREFIX ":", JACK_EXTERNAL_PREFIX_LEN + 1) != 0 &&
-                strncmp(port_name, "nooice", 5) != 0)
+                strncmp(port_name, "nooice", 5) != 0 &&
+                strcmp(port_name, "ttymidi:MIDI_in") != 0 &&
+                strcmp(port_name, "ttymidi:MIDI_out") != 0)
                 return;
 
             const std::string portName(port_name);

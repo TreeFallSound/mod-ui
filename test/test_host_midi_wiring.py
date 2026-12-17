@@ -64,7 +64,9 @@ class HostMidiWiringTest(unittest.TestCase):
         h = self.host = H.Host.__new__(H.Host)
         h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
         h.pedalboard_teleports_gen = 0
-        h.msg_callback = h.send_notmodified = lambda *a, **k: None
+        self.msgs = []
+        h.msg_callback = lambda msg, *a, **k: self.msgs.append(msg)
+        h.send_notmodified = lambda *a, **k: None
         h.load_pb_plugins = h.load_pb_snapshots = h.load_pb_parameters = lambda *a: None
         h.snapshot_clear = lambda: None
         h.addressings = mock.MagicMock()
@@ -77,6 +79,7 @@ class HostMidiWiringTest(unittest.TestCase):
         h.transport_sync, h.transport_bpb, h.transport_bpm, h.transport_rolling = "none", 4, 120, False
         h.set_transport_bpb = h.set_transport_bpm = h.set_transport_rolling = lambda *a: None
         h.hasSerialMidiIn = h.hasSerialMidiOut = False
+        h.serialmidiconns = {"ttymidi:MIDI_in": [], "ttymidi:MIDI_out": []}
         h.audioportsIn = h.audioportsOut = h.cvportsIn = h.cvportsOut = []
         h.descriptor = {}
         h.init_plugins_data()
@@ -107,12 +110,22 @@ class HostMidiWiringTest(unittest.TestCase):
         self.jack.edges = {e for e in self.jack.edges if port not in e}
         self.host.jack_port_deleted(port)
 
-    def saved(self):
-        """Returns ({symbol: device name}, [arcs]) as written to the .ttl."""
+    def serial(self, port, present):
+        if present:
+            self.host._handle_port_appeared(port, port.endswith("_out"), 0)
+        else:
+            self.jack.edges = {e for e in self.jack.edges if port not in e}
+            self.host.jack_port_deleted(port)
+
+    def ttl(self):
         d = tempfile.mkdtemp()
         self.host.save_state_mainfile(d, "T", "T")
         with open(os.path.join(d, "T.ttl")) as fh:
-            ttl = fh.read()
+            return fh.read()
+
+    def saved(self):
+        """Returns ({symbol: device name}, [arcs]) as written to the .ttl."""
+        ttl = self.ttl()
         devices = dict(re.findall(r'lv2:name "([^"]*)" ;\s*lv2:portProperty \S+ ;\s*lv2:symbol "(midi_\w+)"', ttl))
         arcs = re.findall(r"ingen:tail <([^>]*)> ;\s*ingen:head <([^>]*)>", ttl)
         return {s: n for n, s in devices.items()}, arcs
@@ -276,6 +289,66 @@ class HostMidiWiringTest(unittest.TestCase):
         self.plug("system:midi_capture_3", LK)
 
         self.assertEqual((self.host.connections, self.saved()[1]), ([], []))
+
+    # -- serial (DIN) MIDI --------------------------------------------------------
+
+    SERIAL_ARCS = [("serial_midi_in", "synth/in"), ("synth/out", "serial_midi_out")]
+
+    def test_serial_ports_that_restart_keep_their_wiring(self):
+        self.host.hasSerialMidiIn = self.host.hasSerialMidiOut = True
+        self.board("/synth", [], self.SERIAL_ARCS)
+        self.load("/synth", "synth")
+        del self.msgs[:]
+
+        self.serial("ttymidi:MIDI_in", False)
+        self.serial("ttymidi:MIDI_out", False)
+        self.assertEqual(self.msgs, ["remove_hw_port /graph/serial_midi_in",
+                                     "remove_hw_port /graph/serial_midi_out"])
+        self.assertEqual(self.host.connections, [])
+        self.assertEqual(self.saved()[1], self.SERIAL_ARCS)
+
+        del self.msgs[:]
+        self.serial("ttymidi:MIDI_in", True)
+        self.serial("ttymidi:MIDI_out", True)
+        self.assertEqual(self.msgs, ["add_hw_port /graph/serial_midi_in midi 0 Serial_MIDI_In 0",
+                                     "connect /graph/serial_midi_in /graph/synth/in",
+                                     "add_hw_port /graph/serial_midi_out midi 1 Serial_MIDI_Out 0",
+                                     "connect /graph/synth/out /graph/serial_midi_out"])
+        self.assertEqual(self.jack.edges, {("ttymidi:MIDI_in", "effect_0:in"),
+                                           ("effect_0:out", "ttymidi:MIDI_out")})
+        self.assertEqual(self.saved()[1], self.SERIAL_ARCS)
+
+    def test_serial_ports_absent_at_load_are_saved_and_wired_on_appear(self):
+        self.board("/synth", [], self.SERIAL_ARCS)
+        self.load("/synth", "synth")
+
+        self.assertEqual(self.host.connections, [])
+        ttl = self.ttl()
+        self.assertIn("<serial_midi_in>", ttl)
+        self.assertIn("<serial_midi_out>", ttl)
+        self.assertEqual(self.saved()[1], self.SERIAL_ARCS)
+
+        self.serial("ttymidi:MIDI_in", True)
+        self.assertEqual(self.host.connections, [("/graph/serial_midi_in", "/graph/synth/in")])
+        self.assertEqual(self.saved()[1], self.SERIAL_ARCS)
+
+    def test_serial_wiring_stays_with_its_board(self):
+        self.board("/synth", [], self.SERIAL_ARCS)
+        self.board("/other", [], [])
+        self.load("/synth", "synth")
+        self.load("/other", "synth")
+        self.serial("ttymidi:MIDI_in", True)
+
+        self.assertEqual((self.host.connections, self.saved()[1]), ([], []))
+        self.assertIn("<serial_midi_in>", self.ttl())
+        self.assertNotIn("<serial_midi_out>", self.ttl())
+
+    def test_serial_port_in_aggregated_mode_is_only_noted(self):
+        self.host.midi_aggregated_mode = True
+        self.serial("ttymidi:MIDI_in", True)
+        self.assertEqual((self.host.hasSerialMidiIn, self.msgs), (True, []))
+        self.serial("ttymidi:MIDI_in", False)
+        self.assertEqual((self.host.hasSerialMidiIn, self.msgs), (False, []))
 
 
 if __name__ == "__main__":

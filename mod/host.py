@@ -205,6 +205,12 @@ CV_PREFIX = 'cv_'
 CV_OPTION = '/cv'
 HW_CV_PREFIX = CV_OPTION + '/graph/' + CV_PREFIX
 
+# Serial (DIN) MIDI: JACK port -> (graph symbol, isOutput, title)
+SERIAL_MIDI_PORTS = {
+    "ttymidi:MIDI_in":  ("serial_midi_in",  False, "Serial_MIDI_In"),
+    "ttymidi:MIDI_out": ("serial_midi_out", True,  "Serial_MIDI_Out"),
+}
+
 # TODO: check pluginData['designations'] when doing addressing
 # TODO: hmi_save_current_pedalboard does not send browser msgs, needed?
 # TODO: finish presets, testing
@@ -424,6 +430,7 @@ class Host(object):
         self.midi_loopback_port = None
         self.hasSerialMidiIn = False
         self.hasSerialMidiOut = False
+        self.serialmidiconns = dict((name, []) for name in SERIAL_MIDI_PORTS) # pending connections
         self.first_pedalboard    = True
         self.pedalboard_empty    = True
         self._pedalboard_modified = False
@@ -624,6 +631,10 @@ class Host(object):
         self._handle_port_appeared(charPtrToString(name), bool(isOutput), retries=6)
 
     def _handle_port_appeared(self, name, isOutput, retries):
+        if name in SERIAL_MIDI_PORTS:
+            self._serial_midi_appeared(name)
+            return
+
         if name.startswith(self.jack_external_prefix+":"):
             name = name.replace(self.jack_external_prefix+":","")
             if name.startswith("midi_"):
@@ -707,14 +718,19 @@ class Host(object):
 
         self.msg_callback("add_hw_port /graph/%s midi %i %s %i" % (name.split(":",1)[-1], int(isOutput), title, index))
 
-        for i in reversed(range(len(port_conns))):
+        for i in range(len(port_conns)):
             if port_conns[i][0] == oldnode:
                 port_conns[i] = (newnode, port_conns[i][1])
             elif port_conns[i][1] == oldnode:
                 port_conns[i] = (port_conns[i][0], newnode)
+
+        self._connect_pending(newnode, port_conns)
+
+    def _connect_pending(self, node, port_conns):
+        for i in reversed(range(len(port_conns))):
             connection = port_conns[i]
 
-            if newnode not in connection:
+            if node not in connection:
                 continue
             if not connect_jack_ports(self._fix_host_connection_port(connection[0]),
                                       self._fix_host_connection_port(connection[1])):
@@ -746,8 +762,47 @@ class Host(object):
             port[0] = ";".join(split)
             port[2][:] = [tuple("/graph/" + newnode if p == "/graph/" + node else p for p in c) for c in port[2]]
 
+    def _has_serial_midi(self, name):
+        return self.hasSerialMidiOut if SERIAL_MIDI_PORTS[name][1] else self.hasSerialMidiIn
+
+    def _set_serial_midi(self, name, present):
+        if SERIAL_MIDI_PORTS[name][1]:
+            self.hasSerialMidiOut = present
+        else:
+            self.hasSerialMidiIn = present
+
+    def _serial_midi_appeared(self, name):
+        if self._has_serial_midi(name):
+            return
+        self._set_serial_midi(name, True)
+
+        if self.midi_aggregated_mode:
+            # mod-midi-merger and mod-midi-broadcaster take every physical MIDI port.
+            return
+
+        symbol, isOutput, title = SERIAL_MIDI_PORTS[name]
+        self.msg_callback("add_hw_port /graph/%s midi %i %s 0" % (symbol, int(isOutput), title))
+        self._connect_pending("/graph/" + symbol, self.serialmidiconns[name])
+
+    def _serial_midi_deleted(self, name):
+        if not self._has_serial_midi(name):
+            return
+        self._set_serial_midi(name, False)
+        self.serialmidiconns[name] += self.remove_port_from_connections(name)
+
+        if not self.midi_aggregated_mode:
+            self.msg_callback("remove_hw_port /graph/%s" % SERIAL_MIDI_PORTS[name][0])
+
+    def _pending_midi_conns(self):
+        # The wiring of absent MIDI ports. It belongs to the board.
+        return [conns for _, _, conns in self.midiports] + list(self.serialmidiconns.values())
+
     def jack_port_deleted(self, name):
         name = charPtrToString(name)
+        if name in SERIAL_MIDI_PORTS:
+            self._serial_midi_deleted(name)
+            return
+
         removed_conns = self.remove_port_from_connections(name)
 
         for port_symbol, port_alias, port_conns in self.midiports:
@@ -2446,9 +2501,9 @@ class Host(object):
 
         self.bank_id = bank_id if bank_id is not None else self.first_user_bank
         self.connections = []
-        for port in self.midiports:
+        for conns in self._pending_midi_conns():
             # The device choice is global, the wiring of an absent device is per board.
-            del port[2][:]
+            del conns[:]
         self.addressings.clear()
         self.mapper.clear()
         self.init_plugins_data()
@@ -2859,7 +2914,7 @@ class Host(object):
         for ports in removed_connections:
             self.connections.remove(ports)
             self.msg_callback("disconnect %s %s" % (ports[0], ports[1]))
-        for _, _, conns in self.midiports:
+        for conns in self._pending_midi_conns():
             conns[:] = [c for c in conns if instance not in (c[0].rsplit("/",1)[0], c[1].rsplit("/",1)[0])]
 
         self.msg_callback("remove %s" % (instance))
@@ -4535,6 +4590,11 @@ class Host(object):
             except:
                 continue
 
+            absent = [p for p in (port_from_2, port_to_2) if p in SERIAL_MIDI_PORTS and not self._has_serial_midi(p)]
+            if doConnectionNow and absent:
+                self.serialmidiconns[absent[0]].append((port_from, port_to))
+                continue
+
             if doConnectionNow:
                 self.send_notmodified("connect %s %s" % (port_from_2, port_to_2))
                 self.connections.append((port_from, port_to))
@@ -4710,7 +4770,9 @@ class Host(object):
                     midiportAlias[port_symbol] = port_alias
 
         # Arcs (connections), with those of absent devices
-        connections = self.connections + [c for _, _, conns in self.midiports for c in conns]
+        connections = self.connections + [c for conns in self._pending_midi_conns() for c in conns]
+        serialIn  = self.hasSerialMidiIn  or len(self.serialmidiconns["ttymidi:MIDI_in"]) > 0
+        serialOut = self.hasSerialMidiOut or len(self.serialmidiconns["ttymidi:MIDI_out"]) > 0
         arcs = ""
         index = 0
         for port_from, port_to in connections:
@@ -5024,7 +5086,7 @@ _:b%i
 """ % (sname, index, midiportAlias[port], sname)
 
         # Serial MIDI In
-        if self.hasSerialMidiIn:
+        if serialIn:
             index += 1
             ports += """
 <serial_midi_in>
@@ -5040,7 +5102,7 @@ _:b%i
 """ % index
 
         # Serial MIDI Out
-        if self.hasSerialMidiOut:
+        if serialOut:
             index += 1
             ports += """
 <serial_midi_out>
@@ -5116,9 +5178,9 @@ _:b%i
 
         # Ports
         portsyms = [":bpb",":bpm",":rolling","midi_separated_mode","midi_loopback","control_in","control_out"]
-        if self.hasSerialMidiIn:
+        if serialIn:
             portsyms.append("serial_midi_in")
-        if self.hasSerialMidiOut:
+        if serialOut:
             portsyms.append("serial_midi_out")
         portsyms += [p.replace("system:","",1) for p in midiportsIn ]
         portsyms += [p.replace("system:","",1) for p in midiportsOut]
@@ -7540,6 +7602,8 @@ _:b%i
                     self.msg_callback("remove_hw_port /graph/%s" % (port_symbol.split(":",1)[-1]))
 
             self.midiports = []
+            for conns in self.serialmidiconns.values():
+                del conns[:]
 
             # Add "All MIDI In/Out" ports
             #if has_midi_broadcaster_input_port():
