@@ -71,6 +71,7 @@ class Session(object):
         self.recorder.watch_for_crash(self._recording_crashed)
         self.external_ui_timer = None
 
+        self.screenshot_needed = False
         self.screenshot_generator = ScreenshotGenerator()
         self.websockets = []
 
@@ -157,10 +158,12 @@ class Session(object):
 
     # Add a new plugin, starts enabled (ie, not bypassed)
     def web_add(self, instance, uri, x, y, callback):
+        self.screenshot_needed = True
         self.host.add_plugin(instance, uri, x, y, callback)
 
     # Remove a plugin
     def web_remove(self, instance, callback):
+        self.screenshot_needed = True
         self.host.remove_plugin(instance, callback)
 
     # Address a plugin parameter
@@ -193,10 +196,12 @@ class Session(object):
 
     # Connect 2 ports
     def web_connect(self, port_from, port_to, callback):
+        self.screenshot_needed = True
         self.host.connect(port_from, port_to, callback)
 
     # Disconnect 2 ports
     def web_disconnect(self, port_from, port_to, callback):
+        self.screenshot_needed = True
         self.host.disconnect(port_from, port_to, callback)
 
     # Save the current pedalboard
@@ -208,7 +213,10 @@ class Session(object):
         if self.hmi.initialized and self.host.descriptor.get('hmi_set_pb_name', False):
             self.hmi_set_pb_name(newTitle or title)
 
-        self.screenshot_generator.schedule_screenshot(bundlepath)
+        if bundlepath and self.screenshot_needed:
+            self.screenshot_needed = False
+            self.screenshot_generator.schedule_screenshot(bundlepath)
+
         return bundlepath, newTitle
 
     # Get list of Hardware MIDI devices
@@ -248,6 +256,13 @@ class Session(object):
             self.host.open_connection_if_needed(ws)
             if self.recorder.recording:
                 ws.write_message("recording start %s" % self.recorder.filename)
+            # a "data_ready" sent before this socket was registered reached nobody, ask again.
+            # Same dispatch as host.py's: a local (pi-stomp) or backgrounded socket must not be
+            # handed the pending ack, and the socket that takes it owes the echo.
+            if not self.host.web_data_ready_ok:
+                if not getattr(ws, '_is_local', False) and not getattr(ws, '_is_background', False):
+                    ws._meter_ready = False
+                    ws.write_message("data_ready %i" % self.host.web_data_ready_counter)
             callback(True)
 
         # if this is the 1st socket, start ui session
@@ -343,11 +358,30 @@ class Session(object):
 
     # Set a plugin block position within the canvas
     def ws_plugin_position(self, instance, x, y, ws):
+        self.screenshot_needed = True
         self.host.set_position(instance, x, y)
         self.msg_callback_broadcast("plugin_pos %s %d %d" % (instance, x, y), ws)
 
+    # Set a plugin user label
+    def ws_plugin_label(self, instance, label, ws):
+        self.screenshot_needed = True
+        self.host.set_label(instance, label)
+        self.msg_callback_broadcast("plugin_label %s %s" % (instance, label.replace(" ", "_")), ws)
+
+    # Set a plugin visibility on the performance view
+    def ws_performance_plugin_visibility(self, instance, visible, ws):
+        #self.screenshot_needed = True
+        self.host.set_performance_plugin_visibility(instance, visible)
+        self.msg_callback_broadcast("performance_plugin_visibility %s %d" % (instance, int(visible)), ws)
+
+    def ws_performance_plugin_index(self, instance, index, ws):
+        #self.screenshot_needed = True
+        self.host.set_performance_plugin_index(instance, index)
+        self.msg_callback_broadcast("performance_plugin_index %s %d" % (instance, index), ws)
+
     # set the size of the pedalboard (in 1:1 view, aka "full zoom")
     def ws_pedalboard_size(self, width, height):
+        self.screenshot_needed = True
         self.host.set_pedalboard_size(width, height)
 
     def ws_show_external_ui(self, instance):
@@ -416,12 +450,14 @@ class Session(object):
     def msg_callback(self, msg):
         is_output_set = msg.startswith("output_set ")
         is_data_ready = msg.startswith("data_ready ")
+        # per-plugin CPU load, pushed while the browser's CPU panel is open
+        is_cpu_load = msg.startswith("plugin_cpu_load ")
         any_non_local_received = False
         for ws in self.websockets:
             if getattr(ws, '_is_local', False):
-                if is_output_set or is_data_ready:
+                if is_output_set or is_data_ready or is_cpu_load:
                     continue
-            elif is_output_set:
+            elif is_output_set or is_cpu_load:
                 if getattr(ws, '_is_background', False) or not getattr(ws, '_meter_ready', True):
                     continue
             elif is_data_ready:
@@ -448,6 +484,7 @@ class Session(object):
             ws.write_message(msg)
 
     def load_pedalboard(self, bundlepath, isDefault):
+        self.screenshot_needed = False
         self.host.send_notmodified("feature_enable processing 0")
         title = self.host.load(bundlepath, isDefault)
         self.host.send_notmodified("feature_enable processing 1")
@@ -463,8 +500,43 @@ class Session(object):
         self.pedalboard_changed_callback(True, bundlepath, title)
         return title
 
+    # Re-instantiate the running pedalboard in place (see Host.reload_current_pedalboard).
+    # Same sequence as reset() + load_pedalboard(), without touching the pedalboard identity.
+    def reload_current_pedalboard(self, callback):
+        if not self.host.has_plugins_loaded():
+            callback(True)
+            return
+
+        logging.debug("SESSION RELOAD")
+        self.host.send_notmodified("feature_enable processing 0")
+
+        def host_callback(ok):
+            self.host.send_notmodified("feature_enable processing 1")
+
+            if self.hmi.initialized and (self.host.descriptor.get('hmi_set_pb_name', False) or
+                                         self.host.descriptor.get('hmi_set_ss_name', False)):
+                self.hmi_set_pb_and_ss_name(self.host.pedalboard_name or UNTITLED_PEDALBOARD_NAME)
+
+            callback(ok)
+
+        def reload_host(_):
+            self.host.reload_current_pedalboard(host_callback)
+
+        if self.hmi.initialized:
+            def clear_ss_name(_):
+                self.host.hmi_clear_ss_name(reload_host)
+            def clear_hmi(_):
+                self.hmi.clear(clear_ss_name)
+            if self.host.descriptor.get("hmi_bank_navigation", False):
+                self.host.setNavigateWithFootswitches(False, clear_hmi)
+            else:
+                clear_hmi(True)
+        else:
+            reload_host(True)
+
     def reset(self, callback):
         logging.debug("SESSION RESET")
+        self.screenshot_needed = False
         self.host.send_notmodified("feature_enable processing 0")
         self.host.msg_callback("resetConnections")
 

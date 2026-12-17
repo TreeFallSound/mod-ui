@@ -66,9 +66,7 @@ Mutations are driven by WebSocket messages (`add`, `remove`, `connect`, `disconn
 
 **Plugin installation is live.** Installing a plugin via PatchStorage or the SDK endpoint calls both `bundle_add` on mod-host and `add_bundle_to_lilv_world` in the in-process lilv world. No restart is required. See [`docs/plugin-scanning.md`](plugin-scanning.md) for the full path and its current limitations.
 
-**Pedalboard loading is batched.** When a pedalboard loads, `host.js` opens a `pendingPlugins` buffer. All `add` messages received during the `loading_start` → `loading_end` window are collected and then fetched in a single bulk request to `/effect/bulk/` instead of one `/effect/get` per plugin. Commit `40eb3876` ("Actually crazy fast pedalboard loading") introduced this; before it, large boards could take several seconds to paint.
-
-**Nested pedalboard directories are a C++ concern.** The one-level-deep directory walk is in `utils/utils_lilv.cpp`. The Python and browser layers see flat bundle paths; they do not know or care about the parent directory. The walk is bounded at 2 levels, caps each scan at 1024 entries, and only appends sub-folders that directly contain at least one `.pedalboard` child.
+**Pedalboard loading is batched.** When a pedalboard loads, `host.js` opens a `pendingPlugins` buffer. All `add` messages received during the `loading_start` → `loading_end` window are collected and then fetched in a single bulk request to `/effect/bulk/` instead of one `/effect/get` per plugin. A plugin added after the load is fetched on its own.
 
 **Snapshots persist to disk immediately.** Before commit `135afb51`, snapshot state was only written on explicit user action or pedalboard save. Now every snapshot save writes to disk immediately, so a power cycle right after saving a snapshot does not lose the change.
 
@@ -123,7 +121,6 @@ Messages pi-stomp receives and handles (`../pi-stomp/modalapi/ws_protocol.py` de
 | `midi_map <instance> <symbol> <ch> <cc>` | MIDI binding learned | Updates MIDI CC map |
 | `transport <rolling> <bpb> <bpm> <mode>` | Transport state changed | Caches BPM for tap-tempo display |
 | `truebypass <left> <right>` | Relay bypass state changed | Updates relay hardware |
-| `clip_status <label> <0|1>` | Output clip detected/cleared | Can light an LED |
 
 `output_set` (audio meter data) is **dropped at the WebSocket layer** before it enters the queue — it never reaches the main thread.
 

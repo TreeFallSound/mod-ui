@@ -24,17 +24,50 @@ function shouldSkipPort(port) {
     return false;
 }
 
+// Tone3000 hosts NAM captures (amp heads, pedals, amps+cabs, outboard) and cabinet IRs; it has no
+// AIDA-X models, so AIDA-X ports get no Tone3000 entry.
+function supportsT3K(parameter) {
+    return parameter.fileTypes.some(type => type == 'nammodel' || type == 'cabsim' || type == 'ir')
+}
+
+// Whether this build offers the Tone3000 entry at all. The page's T3K_ENABLED global is the
+// server's answer: T3K_ENABLED is set, and a publishable key is configured. It is a string,
+// like BLOKAS_ENABLED. Undefined (pedalboard.html, allguis.html, the SDK) counts as off.
+function t3kAvailable() {
+    return window.T3K_ENABLED === 'true'
+}
+
 function loadFileTypesList(parameter, dummy, callback) {
     var files = []
-    if (parameter.ranges.default) {
-        var sdef = parameter.ranges.default
-        files.push({
-            'fullname': sdef,
-            'basename': sdef.slice(sdef.lastIndexOf('/')+1),
-        })
+
+    parameter.files = files
+    parameter.basepaths = []
+    const addDefaultParamValues = function() {
+        if (parameter.ranges.default) {
+            var sdef = parameter.ranges.default
+            files.push({
+                'fullname': sdef,
+                'dirname': '',
+                'basename': sdef.slice(sdef.lastIndexOf('/')+1),
+                'icon': '<i class="icon-preset mod-select-path-icon"></i>' // box
+            })
+        }
+        // check if parameters can be suported by T3K, and that this build offers it:
+        // this one flag drives both the file-selector button ({{#t3k}} in
+        // resources/settings.html) and the "Browse tones" entry in the list below.
+        parameter.t3k = t3kAvailable() && supportsT3K(parameter)
+        if (parameter.t3k) {
+            // this parameter can be downloaded from T3K
+            files.push({
+                'fullname': 't3k://browse',
+                'dirname': '',
+                'basename': 'Browse tones',
+                'icon': '<img class="t3k-enumerated-option-logo" src="js/lib/t3k/logo/T3K%20logo.png" />'
+            })
+        }
     }
     if (dummy) {
-        parameter.files = files
+        addDefaultParamValues()
         parameter.path = true
         callback()
         return
@@ -45,11 +78,62 @@ function loadFileTypesList(parameter, dummy, callback) {
             'types': parameter.fileTypes.join(","),
         },
         success: function (data) {
-            parameter.files = files.concat(data.files)
+            const dirs = []
+            const basePaths = []
+            for(let file of data.files) {
+                if (file.dirname && file.dirname.length > 0) {
+                    // add the file's directory and every ancestor below the basepath,
+                    // so a folder that only contains subfolders gets an entry too
+                    let dirPath = file.fullname
+                    let lastSlashIndex = Math.max(dirPath.lastIndexOf('/'), dirPath.lastIndexOf('\\'));
+
+                    while (lastSlashIndex > file.basepath.length) {
+                        dirPath = dirPath.slice(0, lastSlashIndex);
+                        if (!dirs.find((value, index) => value === dirPath)) {
+                            dirs.push(dirPath)
+                        }
+                        lastSlashIndex = Math.max(dirPath.lastIndexOf('/'), dirPath.lastIndexOf('\\'));
+                    }
+                }
+
+                if (!basePaths.find((value, index) => value === file.basepath)) {
+                    basePaths.push(file.basepath)
+                }
+            }
+
+            // file sorting criteria
+            // first directory
+            dirs.sort()
+            for(let dir of dirs) {
+                const lastSlashIndex = Math.max(dir.lastIndexOf('/'), dir.lastIndexOf('\\'));
+                let dirname
+
+                if (lastSlashIndex != -1) {
+                    dirname = dir.slice(lastSlashIndex + 1);
+                } else {
+                    dirname = dir
+                }
+                files.push({
+                    'basename': dirname,
+                    'dirname': dirname,
+                    'filetype': 'dir',
+                    'fullname': 'dir://' + dir
+                })
+            }
+
+            // then user downloaded files
+            files = files.concat(data.files)
+            // then plugin resources
+            // then special uris like t3k://
+            addDefaultParamValues()
+
+            parameter.files = files
+            parameter.basepaths = basePaths
             parameter.path = true
             callback()
         },
         error: function () {
+            addDefaultParamValues()
             callback()
         },
         cache: false,
@@ -265,6 +349,7 @@ function GUI(effect, options) {
 
     self.effect = effect
     self.instance = null
+    self.label = null
 
     self.bypassed = options.bypassed
     self.currentPreset = ""
@@ -682,38 +767,43 @@ function GUI(effect, options) {
             presetElem,
             presetElems = [
             self.icon.find('[mod-role=presets]'),
-            self.settings.find('.mod-presets')
+            self.settings.find('.mod-presets'),
+            self.settingsPerformance.find('.mod-presets'),
         ]
         for (var i in presetElems) {
             presetElem = presetElems[i]
             presetElem.find('[mod-role=enumeration-option]').removeClass("selected")
             if (value) {
-                bundlepath = presetElem.find('[mod-role=enumeration-option][mod-uri="' + value + '"]').addClass("selected").attr('mod-path')
+                var selectedPreset = presetElem.find('[mod-role=enumeration-option][mod-uri="' + value + '"]')
+                bundlepath = selectedPreset.addClass("selected").attr('mod-path')
+                if (selectedPreset.length) {
+                    selectedPreset[0].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+                }
             }
-        }
 
-        if (value) {
-            // TODO: implement addressing for single presets
-            //presetElem.find('.preset-btn-assign-sel').removeClass("disabled")
+            if (value) {
+                // TODO: implement addressing for single presets
+                //presetElem.find('.preset-btn-assign-sel').removeClass("disabled")
 
-            if (bundlepath) {
-                presetElem.find('.preset-btn-save').removeClass("disabled")
+                if (bundlepath) {
+                    presetElem.find('.preset-btn-save').removeClass("disabled")
+                } else {
+                    presetElem.find('.preset-btn-save').addClass("disabled")
+                }
+
+                if (bundlepath && presetElem.data('enabled')) {
+                    presetElem.find('.preset-btn-rename').removeClass("disabled")
+                    presetElem.find('.preset-btn-delete').removeClass("disabled")
+                } else {
+                    presetElem.find('.preset-btn-rename').addClass("disabled")
+                    presetElem.find('.preset-btn-delete').addClass("disabled")
+                }
             } else {
                 presetElem.find('.preset-btn-save').addClass("disabled")
-            }
-
-            if (bundlepath && presetElem.data('enabled')) {
-                presetElem.find('.preset-btn-rename').removeClass("disabled")
-                presetElem.find('.preset-btn-delete').removeClass("disabled")
-            } else {
                 presetElem.find('.preset-btn-rename').addClass("disabled")
                 presetElem.find('.preset-btn-delete').addClass("disabled")
+                presetElem.find('.preset-btn-assign-sel').addClass("disabled")
             }
-        } else {
-            presetElem.find('.preset-btn-save').addClass("disabled")
-            presetElem.find('.preset-btn-rename').addClass("disabled")
-            presetElem.find('.preset-btn-delete').addClass("disabled")
-            presetElem.find('.preset-btn-assign-sel').addClass("disabled")
         }
     }
 
@@ -797,13 +887,82 @@ function GUI(effect, options) {
         }
     }
 
+    /*
+     * Change this plugin label and update all the UI components
+     *
+     * newName: new label value null -> restore defaults
+     * notifyHost: false when the change comes from the host (another client), default true
+     */
+    this.setLabel = function(newName, notifyHost) {
+        if (newName && newName.trim().length > 0) {
+            self.label = newName.trim()
+        } else {
+            self.label = null
+        }
+
+        var templateData = self.getTemplateData(effect, true)
+        // update the UI label & settings label
+        self.icon?.find('.mod-plugin-name > h1')?.text(templateData.label)
+        // this is the same rule implemented on settings.html template
+        const settingsLabel = templateData.userLabel ? " - " + templateData.userLabel  : ""
+        self.settings?.find('.mod-pedal-settings .plugin-label')?.text(settingsLabel)
+        self.settingsTemplate?.find('.mod-pedal-settings .plugin-label')?.text(settingsLabel)
+
+        // let the host know about this change
+        if (notifyHost !== false) {
+            desktop.pedalboard.data('pluginLabelSet')(self.instance, self.label ?? "")
+        }
+    }
+
     this.preRender = function () {
         self.controls = self.makePortIndexes(effect.ports.control.input)
         self.parameters = self.makeParameterIndexes(effect.parameters)
     }
 
+    this.presetItemClicked = function (presetItem, presetElem, e) {
+        if (!presetElem.data('enabled'))
+            return presetElem.customSelect('prevent', e)
+
+        var value = presetItem.attr('mod-uri')
+        options.presetLoad(value)
+    }
+
+    /* this function handles the preset list on both the settings and the performance view */
+    this.handleSettingsPresets = function (presetElem, presets) {
+        presetElem.data('enabled', true)
+
+        presetElem.find('.radio-preset-factory').click(function () {
+            presetElem.find('.mod-preset-user').hide()
+            presetElem.find('.mod-preset-factory').show()
+        })
+        presetElem.find('.radio-preset-user').click(function () {
+            presetElem.find('.mod-preset-factory').hide()
+            presetElem.find('.mod-preset-user').show()
+        })
+        presetElem.find('[mod-role=enumeration-option]').each(function () {
+            var item = $(this)
+            item.click(function (e) {
+                self.presetItemClicked(item, presetElem, e)
+            })
+        })
+
+        if (self.effect.presets.length == 1) {
+            presetElem.find('.preset-btn-assign-all').addClass("disabled")
+
+        } else if (presets.factory.length == 0) {
+            presetElem.find('.mod-enumerated-title').find('span').hide()
+            presetElem.find('.mod-preset-factory').hide()
+            presetElem.find('.mod-preset-user').show()
+
+            if (presets.user.length == 0) {
+                presetElem.find('.preset-btn-assign-all').addClass("disabled")
+            }
+        }
+    }
+
     this.render = function (instance, callback, skipNamespace) {
         self.instance = instance
+        self.skipNamespace = skipNamespace
 
         var render = function () {
             self.preRender()
@@ -841,6 +1000,7 @@ function GUI(effect, options) {
 
             if (instance) {
                 self.settings = $('<div class="mod-settings" mod-instance="' + instance + '">')
+                self.settingsPerformance = $('<div class="mod-settings" mod-instance="' + instance + '">')
             } else {
                 self.settings = $('<div class="mod-settings">')
             }
@@ -862,15 +1022,23 @@ function GUI(effect, options) {
             var totalPresetCount = self.effect.presets.length
 
             self.settings.html(Mustache.render(effect.gui.settingsTemplate || options.defaultSettingsTemplate, templateData))
+            // add to template data that this is the performaceView so the UI can adapt
+            templateData['isPerformanceView'] = true;
+            self.settingsPerformance.html(Mustache.render(effect.gui.settingsTemplate || options.defaultSettingsTemplate, templateData))
+            // remove to mantain the templateData as clean as possible
+            delete templateData['isPerformanceView'];
 
             self.assignControlFunctionality(self.settings, false)
+            self.assignControlFunctionality(self.settingsPerformance, false)
 
             var presetElem = self.settings.find('.mod-presets')
+            var presetElemPerfView = self.settingsPerformance.find('.mod-presets')
 
             if (instance &&
                 (totalPresetCount > 0 || self.effect.parameters.length + self.effect.ports.control.input.length > 0))
             {
-                presetElem.data('enabled', true)
+                self.handleSettingsPresets(presetElem, presets)
+                self.handleSettingsPresets(presetElemPerfView, presets)
 
                 var getCurrentPresetItem = function () {
                     if (! self.currentPreset) {
@@ -883,14 +1051,7 @@ function GUI(effect, options) {
                     return opt
                 }
 
-                var presetItemClicked = function (e) {
-                    if (!presetElem.data('enabled'))
-                        return presetElem.customSelect('prevent', e)
-
-                    var value = $(this).attr('mod-uri')
-                    options.presetLoad(value)
-                }
-
+                /* preset save/rename/delete are only handled in the settings view, not in the performance view */
                 presetElem.find('.preset-btn-save').click(function () {
                     if ($(this).hasClass('disabled')) {
                         return
@@ -926,7 +1087,9 @@ function GUI(effect, options) {
                     desktop.openPresetSaveWindow("Saving Preset", name, function (newName) {
                         options.presetSaveNew(newName, function (resp) {
                             var newItem = $('<div mod-role="enumeration-option" mod-uri="'+resp.uri+'" mod-path="'+resp.bundle+'">'+newName+'</div>')
-                            newItem.appendTo(presetElem.find('.mod-preset-user')).click(presetItemClicked)
+                            newItem.appendTo(presetElem.find('.mod-preset-user')).click(function (e) {
+                                self.presetItemClicked(newItem, presetElem, e)
+                            })
 
                             presetElem.find('.radio-preset-user').click()
                             presetElem.find('.preset-btn-assign-all').removeClass("disabled")
@@ -987,34 +1150,72 @@ function GUI(effect, options) {
                     })
                 })
 
-                presetElem.find('.radio-preset-factory').click(function () {
-                    presetElem.find('.mod-preset-user').hide()
-                    presetElem.find('.mod-preset-factory').show()
-                })
-                presetElem.find('.radio-preset-user').click(function () {
-                    presetElem.find('.mod-preset-factory').hide()
-                    presetElem.find('.mod-preset-user').show()
-                })
-                presetElem.find('[mod-role=enumeration-option]').each(function () {
-                    $(this).click(presetItemClicked)
-                })
-
-                if (totalPresetCount == 1) {
-                    presetElem.find('.preset-btn-assign-all').addClass("disabled")
-
-                } else if (presets.factory.length == 0) {
-                    presetElem.find('.mod-enumerated-title').find('span').hide()
-                    presetElem.find('.mod-preset-factory').hide()
-                    presetElem.find('.mod-preset-user').show()
-
-                    if (presets.user.length == 0) {
-                        presetElem.find('.preset-btn-assign-all').addClass("disabled")
-                    }
+                // Export / Import (.modpreset files); visible with Developer Mode, always on MOD Desktop
+                var escapeText = function (text) {
+                    return $('<div>').text(text).html()
                 }
+
+                presetElem.find('.preset-btn-export').click(function () {
+                    var item = getCurrentPresetItem(),
+                        name = (item && item.text()) || self.effect.label || self.effect.name || "Preset"
+                    options.presetExport(name, function (resp) {
+                        if (! resp.ok) {
+                            new Notification('error', escapeText(resp.error || "Export failed"), 6000)
+                            return
+                        }
+                        var msg = "Preset exported as " + resp.filename
+                        if (resp.leftOut > 0) {
+                            msg += " (files used by the preset are not included)"
+                        }
+                        new Notification('info', escapeText(msg), 5000)
+                    })
+                })
+
+                presetElem.find('.preset-btn-import').click(function () {
+                    if (! presetElem.data('enabled')) {
+                        return
+                    }
+                    var input = $('<input type="file" accept=".modpreset" style="display:none">').appendTo('body')
+                    input.on('change', function () {
+                        var file = this.files && this.files[0]
+                        input.remove()
+                        if (! file) {
+                            return
+                        }
+                        options.presetImport(file, function (resp) {
+                            if (! resp.ok) {
+                                new Notification('error', escapeText(resp.error || "Import failed"), 6000)
+                                return
+                            }
+                            var newItem = $('<div mod-role="enumeration-option">').attr('mod-uri', resp.uri)
+                                                                                 .attr('mod-path', resp.bundle)
+                                                                                 .text(resp.name)
+                            newItem.appendTo(presetElem.find('.mod-preset-user')).click(function (e) {
+                                self.presetItemClicked(newItem, presetElem, e)
+                            })
+
+                            presetElem.find('.radio-preset-user').click()
+                            presetElem.find('.preset-btn-assign-all').removeClass("disabled")
+
+                            totalPresetCount += 1
+                            options.presetLoad(resp.uri)
+                            self.selectPreset(resp.uri)
+
+                            var msg = "Preset \"" + resp.name + "\" imported"
+                            if (resp.warning) {
+                                new Notification('warn', escapeText(msg + ". " + resp.warning), 8000)
+                            } else {
+                                new Notification('info', escapeText(msg), 4000)
+                            }
+                        })
+                    })
+                    input.click()
+                })
             }
             else
             {
                 presetElem.hide()
+                presetElemPerfView.hide()
             }
 
             if (instance && self.effect.parameters.length)
@@ -1033,6 +1234,34 @@ function GUI(effect, options) {
                     } else {
                         elem.find('.file-list-btn-expand').hide()
                     }
+
+                    elem.find('.file-list-btn-t3k').click(function () {
+                        const uri = $(this).attr('mod-parameter-uri')
+                        const parameter = self.effect.parameters.find((p) => p.uri == uri)
+
+                        if (parameter) {
+                            // TODO T3K: check if file type can be downloaded from tone3000
+                            const t3k = desktop.pedalboard.data('T3KIntegration')
+                            t3k.startSelectFlow(instance, parameter)
+                        }
+                    })
+                })
+            }
+
+            var editButton = self.settings.find('.mod-pedal-settings .mod-edit')
+            if (instance && editButton.length == 1) {
+                editButton.click(function () {
+                    console.log("Edit clicked")
+                    desktop.openInputBoxWindow("Rename", self.label || self.effect.name, function(newName, cancelled) {
+                        if (cancelled)
+                            return
+
+                        self.setLabel(newName)
+                    },
+                    "Rename", 
+                    function(value) {
+                        return true; // always valid
+                    })
                 })
             }
 
@@ -1125,6 +1354,9 @@ function GUI(effect, options) {
                     value: port.value
                 })
             }
+
+            // T3K Integration
+
             // ready!
             self.jsStarted = true
             self.triggerJS({ type: 'start', parameters: jsParameters, ports: jsPorts })
@@ -1244,6 +1476,118 @@ function GUI(effect, options) {
             element.draggable(drag_options)
             element.click(options.click)
         }
+    }
+
+    this.assignParameterControlFunctionality = function(element, instance, control, uri, onlySetValues) {
+        var parameter = self.parameters[uri]
+
+        if (parameter)
+        {
+            /*  */ if (parameter.type === "http://lv2plug.in/ns/ext/atom#Bool") {
+                parameter.valuetype = 'b'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Int") {
+                parameter.valuetype = 'i'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Long") {
+                parameter.valuetype = 'l'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Float") {
+                parameter.valuetype = 'f'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Double") {
+                parameter.valuetype = 'g'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#String") {
+                parameter.valuetype = 's'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Path") {
+                parameter.valuetype = 'p'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#URI") {
+                parameter.valuetype = 'u'
+            } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Vector") {
+                parameter.valuetype = 'v'
+            } else {
+                return
+            }
+
+            if (parameter.control || parameter.string)
+            {
+                // Set the display formatting of this control
+                if (parameter.string)
+                    parameter.format = '%s'
+                else if (parameter.units.render)
+                    parameter.format = parameter.units.render.replace('%f', '%.2f')
+                else
+                    parameter.format = '%.2f'
+
+                if (parameter.properties.indexOf("integer") >= 0) {
+                    parameter.format = parameter.format.replace(/%\.\d+f/, '%d')
+                }
+
+                var valueField = element.find('[mod-role=input-parameter-value][mod-parameter-uri="' + uri + '"]')
+                parameter.valueFields.push(valueField)
+
+                if (valueField.length > 0 && parameter.properties.indexOf("toggled") < 0)
+                {
+                    self.setupValueField(valueField, parameter, function (value) {
+                        self.lv2PatchSet(uri, parameter.valuetype, value, control)
+                        // setWritableParameterValue() skips this control as it's the same as the 'source'
+                        control.controlWidget('setValue', value, true)
+                    })
+                }
+            }
+            else if (parameter.path)
+            {
+                // TODO?
+            }
+            else
+            {
+                return
+            }
+
+            let currentPath = undefined
+            if (control.customSelectPath) {
+                // preserve current path if available
+                currentPath = control.customSelectPath('getCurrentPath')
+            }
+            control.controlWidget({
+                dummy: onlySetValues,
+                port: parameter,
+                currentPath: currentPath ,
+                change: function (e, value) {
+                    self.lv2PatchSet(uri, parameter.valuetype, value, control)
+                },
+                urihandle: function(value) {
+                    console.log(`handle special uri ${value}`)
+                    const t3k = desktop.pedalboard.data('T3KIntegration')
+                    t3k.startSelectFlow(instance, parameter)
+                }
+            })
+
+            if (instance) {
+                control.attr("mod-instance", instance)
+            }
+
+            parameter.widgets.push(control)
+
+            self.setWritableParameterValue(uri, parameter.valuetype, parameter.value, control, true)
+        }
+        else
+        {
+            control.text('No such parameter: ' + uri)
+        }
+    }
+
+    // The plugin's own face once more, for the performance view to flip to, see
+    // js/performance.js: its controls work, and follow the others as the settings' do.
+    // Made the first time it is asked for, then kept
+    this.performanceIcon = function () {
+        if (! self.iconPerformance) {
+            var icon = $('<div class="mod-pedal mod-pedal-performance">')
+            if (self.instance) {
+                icon.attr('mod-instance', self.instance)
+            }
+            icon.html(Mustache.render(effect.gui.iconTemplate || options.defaultIconTemplate,
+                                      self.getTemplateData(effect, self.skipNamespace)))
+            self.assignControlFunctionality(icon, false)
+            self.iconPerformance = icon
+        }
+        return self.iconPerformance
     }
 
     this.assignControlFunctionality = function (element, onlySetValues) {
@@ -1372,87 +1716,7 @@ function GUI(effect, options) {
         element.find('[mod-role=input-parameter]').each(function () {
             var control = $(this)
             var uri = $(this).attr('mod-parameter-uri')
-            var parameter = self.parameters[uri]
-
-            if (parameter)
-            {
-                /*  */ if (parameter.type === "http://lv2plug.in/ns/ext/atom#Bool") {
-                    parameter.valuetype = 'b'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Int") {
-                    parameter.valuetype = 'i'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Long") {
-                    parameter.valuetype = 'l'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Float") {
-                    parameter.valuetype = 'f'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Double") {
-                    parameter.valuetype = 'g'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#String") {
-                    parameter.valuetype = 's'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Path") {
-                    parameter.valuetype = 'p'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#URI") {
-                    parameter.valuetype = 'u'
-                } else if (parameter.type === "http://lv2plug.in/ns/ext/atom#Vector") {
-                    parameter.valuetype = 'v'
-                } else {
-                    return
-                }
-
-                if (parameter.control || parameter.string)
-                {
-                    // Set the display formatting of this control
-                    if (parameter.string)
-                        parameter.format = '%s'
-                    else if (parameter.units.render)
-                        parameter.format = parameter.units.render.replace('%f', '%.2f')
-                    else
-                        parameter.format = '%.2f'
-
-                    if (parameter.properties.indexOf("integer") >= 0) {
-                        parameter.format = parameter.format.replace(/%\.\d+f/, '%d')
-                    }
-
-                    var valueField = element.find('[mod-role=input-parameter-value][mod-parameter-uri="' + uri + '"]')
-                    parameter.valueFields.push(valueField)
-
-                    if (valueField.length > 0 && parameter.properties.indexOf("toggled") < 0)
-                    {
-                        self.setupValueField(valueField, parameter, function (value) {
-                            self.lv2PatchSet(uri, parameter.valuetype, value, control)
-                            // setWritableParameterValue() skips this control as it's the same as the 'source'
-                            control.controlWidget('setValue', value, true)
-                        })
-                    }
-                }
-                else if (parameter.path)
-                {
-                    // TODO?
-                }
-                else
-                {
-                    return
-                }
-
-                control.controlWidget({
-                    dummy: onlySetValues,
-                    port: parameter,
-                    change: function (e, value) {
-                        self.lv2PatchSet(uri, parameter.valuetype, value, control)
-                    }
-                })
-
-                if (instance) {
-                    control.attr("mod-instance", instance)
-                }
-
-                parameter.widgets.push(control)
-
-                self.setWritableParameterValue(uri, parameter.valuetype, parameter.value, control, true)
-            }
-            else
-            {
-                control.text('No such parameter: ' + uri)
-            }
+            self.assignParameterControlFunctionality(element, instance, control, uri, onlySetValues)
         })
 
         if (onlySetValues) {
@@ -1593,9 +1857,13 @@ function GUI(effect, options) {
         if (!data.brand) {
             data.brand = options.gui.brand || ""
         }
-        if (!data.label) {
-            data.label = options.gui.label || ""
+        if (!data.userLabel) {
+            data.userLabel = this.label
         }
+        if (!data.label) {
+            data.label =  data.userLabel || options.gui.label  || ""
+        }
+
         if (!data.color) {
             data.color = options.gui.color
         }
@@ -1673,6 +1941,65 @@ function GUI(effect, options) {
         return data
     }
 
+    this.refreshPluginFileListParameter = function(instance, parameteri, setValue) {
+
+        loadFileTypesList(parameteri, false, function() {
+            let options = ""
+            var parameter = self.parameters[parameteri.uri]
+            // update indexed parameter with new files
+            $.extend(parameter, parameteri)
+            // delete previous widgets
+            parameter.widgets = []
+
+            for(let file of parameter.files) {
+                options +=
+                    '<div mod-role="enumeration-option" mod-parameter-value="' + file.fullname +'">' + file.basename + '</div>\n'
+            }
+
+            // need to update the values in the icon UI
+            self.icon
+                .find('.mod-enumerated[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
+                .find('.mod-enumerated-list')
+                .html(options)
+            self.icon
+                .find('[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
+                .each(function() {
+                    // reattach the widget
+                    let control = $(this)
+                    self.assignParameterControlFunctionality(self.icon, instance, control, parameter.uri, false)
+                })
+            // need to update the values in the settings UI
+            if (self.settings) {
+                self.settings
+                    .find('.mod-enumerated-list[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
+                    .html(options)
+                    .each(function() {
+                        // reattach the widget
+                        let control = $(this)
+                        self.assignParameterControlFunctionality(self.settings, instance, control, parameter.uri, false)
+                        if (setValue) {
+                            if (control.customSelectPath) {
+                                // preserve current path if available
+                                currentPath = control.customSelectPath('setValue', setValue)
+                            }
+                        }
+                    })
+            }
+
+            // need to update the values in the settings for performance mode
+            if (self.settingsPerformance) {
+                self.settingsPerformance
+                    .find('.mod-enumerated-list[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
+                    .html(options)
+                    .each(function() {
+                        // reattach the widget
+                        let control = $(this)
+                        self.assignParameterControlFunctionality(self.settingsPerformance, instance, control, parameter.uri, false)
+                    })
+            }
+        })
+    }
+
     this.jsData = {}
     this.jsStarted = false
 
@@ -1744,6 +2071,21 @@ function GUI(effect, options) {
             self.jsCallback = null
             console.log("A plugin javascript code is broken and has been disabled, reason:\n", err)
         }
+    }
+
+    /*
+     * Options for the performance view.
+     *
+     * Returns an object with these properties:
+     *    "index": plugin index in the view
+     *    "visible": true always shown in the plugin list
+     *
+     */
+    this.getPerformanceOptions = function() {
+        if (!options.performance)
+            options.performance = {"index": 0, "visible": true}
+
+        return options.performance
     }
 }
 
@@ -1831,15 +2173,19 @@ var baseWidget = {
         self.data('minimum',      port.ranges.minimum)
         self.data('enumeration',  port.properties.indexOf("enumeration") >= 0)
         self.data('integer',      port.properties.indexOf("integer") >= 0)
-        self.data('logarithmic',  port.properties.indexOf("logarithmic") >= 0)
+        // log2 of a non-positive bound is undefined; treat such a port as linear
+        // instead of silently mapping the bound to 1 (which also made value 0 unreachable)
+        var isLogarithmic = port.properties.indexOf("logarithmic") >= 0
+                         && port.ranges.minimum > 0 && port.ranges.maximum > 0
+        self.data('logarithmic',  isLogarithmic)
         self.data('toggled',      port.properties.indexOf("toggled") >= 0)
         self.data('trigger',      port.properties.indexOf("trigger") >= 0)
         self.data('linear',       isLinear)
         self.data('scalePoints',  port.scalePoints)
 
-        if (port.properties.indexOf("logarithmic") >= 0) {
-            self.data('scaleMinimum', (port.ranges.minimum != 0) ? Math.log(port.ranges.minimum) / Math.log(2) : 0)
-            self.data('scaleMaximum', (port.ranges.maximum != 0) ? Math.log(port.ranges.maximum) / Math.log(2) : 0)
+        if (isLogarithmic) {
+            self.data('scaleMinimum', Math.log(port.ranges.minimum) / Math.log(2))
+            self.data('scaleMaximum', Math.log(port.ranges.maximum) / Math.log(2))
         } else {
             self.data('scaleMinimum', port.ranges.minimum)
             self.data('scaleMaximum', port.ranges.maximum)
@@ -2652,30 +2998,230 @@ JqueryClass('customSelect', baseWidget, {
 JqueryClass('customSelectPath', baseWidget, {
     init: function (options) {
         var self = $(this)
+        self.data('initialized', false)
+        self.data('icons', {
+            backArrow: `<i class="icon-folder-up mod-select-path-icon"></i>`,
+            folder: `<i class="icon-folder mod-select-path-icon"></i>`,
+            folderOpen: `<i class="icon-folder-open mod-select-path-icon"></i>`,
+            userFile: `<i class="icon-user-file mod-select-path-icon"></i>`,
+        })
+        self.data('currentPath', options.currentPath || [])
+        self.data('port', options.port)
+        self.data('urihandle', options.urihandle)
         self.customSelectPath('config', options)
         self.customSelectPath('setValue', options.port.value, true)
         self.find('[mod-role=enumeration-option]').each(function () {
             var opt = $(this)
+            let icon = undefined
+            const optValue = opt.attr('mod-parameter-value')
+
+            // find the options in the port (parameter) files
+            const file = options.port.files.find(item => item.fullname == optValue)
+
+            if (file && file.icon && file.icon.length > 0) {
+                icon = file.icon
+            }
+
+            if (!icon) {
+                const icons = self.data('icons')
+                if (optValue.startsWith("dir://")) {
+                    icon = icons.folder
+                } else {
+                    icon = icons.userFile
+                }
+            }
+            opt.attr('title', opt.text())
+            opt.html(`${icon}` + opt.html())
             opt.click(function (e) {
                 if (!self.data('enabled')) {
                     return self.customSelectPath('prevent', e)
                 }
                 var value = opt.attr('mod-parameter-value')
-                self.customSelectPath('setValue', value, false)
+                // folder entries are UI only and are compared against file.fullname as is;
+                // file values keep the doubled backslashes they were always sent with
+                if (!value?.startsWith('dir://')) {
+                    value = value.replace(/\\/g,'\\\\')
+                }
+                if (value?.startsWith('dir://')) {
+                    const icons = self.data('icons')
+                    const currentPath = self.customSelectPath('getCurrentPath')
+                    let isNavigateBack = false
+
+                    if (currentPath.length > 0) {
+                        // click on the same folder, is a navigate back
+                        isNavigateBack = 'dir://' + currentPath[currentPath.length - 1] == value
+                    }
+                    if (isNavigateBack) {
+                        self.customSelectPath('popDir')
+                        opt.html(opt.html().substr(icons.backArrow.length).replace('icon-folder-open', 'icon-folder'))
+                    } else {
+                        self.customSelectPath('pushDir', value)
+                        opt.html(icons.backArrow + opt.html().replace('icon-folder', 'icon-folder-open'))
+                    }
+                    e.stopPropagation()
+                } else if (value?.indexOf('://', 0) > -1) {
+                    // handle special uri
+                    const urihandle = self.data('urihandle')
+                    if (urihandle) {
+                        urihandle(value)
+                    }
+                } else {
+                    self.customSelectPath('setValue', value, false)
+                }
             })
         })
-        self.click(function () {
+
+        self.off('click.customSelectPath')
+        self.on('click.customSelectPath', function() {
             self.find('.mod-enumerated-list').toggle()
         })
 
+        self.customSelectPath('refreshFileList', self.data('currentPath'))
+        self.data('initialized', true)
         return self
+    },
+
+    getCurrentPath: function() {
+        let self = $(this)
+
+        return self.data('currentPath')
+    },
+
+
+    refreshFileList: function(current) {
+        let self = $(this)
+        let port = self.data('port')
+        let currentPaths
+
+        if (current.length == 0) {
+            currentPaths = port.basepaths
+        } else {
+            // show only files in the current path (each entry is a full path, see pushDir)
+            currentPaths = [ current[current.length - 1] ]
+        }
+
+        let validItems = []
+        for(let file of port.files) {
+            if (file.fullname.startsWith('t3k://')) {
+                if (current.length == 0) {
+                    validItems.push(file)
+                }
+                continue;
+            }
+            // check if file path is direct child of current path
+            // if yes add to files to show
+            let fullname = file.fullname
+            let itemIsDir = fullname.startsWith('dir://')
+
+            if (itemIsDir) {
+                fullname = fullname.substr('dir://'.length)
+            }
+
+            // remove last element
+            const lastSlashIndex = Math.max(fullname.lastIndexOf('/'), fullname.lastIndexOf('\\'));
+
+            if (lastSlashIndex != -1) {
+                itemPath = fullname.slice(0, lastSlashIndex);
+            } else {
+                itemPath = fullname
+            }
+
+            for(let currentPath of currentPaths) {
+                if (currentPath === itemPath
+                    || (current.length > 0 && itemIsDir && currentPath == fullname) // always show the current folder since is used to navigate up
+                    || (current.length == 0 && file.dirname == '') // show the default value on root
+                    ) {
+                    validItems.push(file)
+                }
+            }
+        }
+
+         self.find('[mod-role=enumeration-option]').each(function () {
+            let opt = $(this)
+            let item = opt.attr('mod-parameter-value')
+
+            if (validItems.find((file) => item === file.fullname)) {
+                opt.removeClass('mod-hidden')
+            } else {
+                opt.addClass('mod-hidden')
+            }
+        });
+    },
+
+    pushDir: function(dir) {
+        let self = $(this)
+        let current = self.data('currentPath')
+        let port = self.data('port')
+        // set the value as current folder
+        let currentPath = dir.substr('dir://'.length)
+        current.push(currentPath)
+
+        let validItems = []
+        for(let file of port.files) {
+            if (file.fullname.startsWith('t3k://')) {
+                if (current.length == 0) {
+                    validItems.push(file)
+                }
+                continue;
+            }
+            // check if file path is direct child of current path
+            // if yes add to files to show
+            let fullname = file.fullname
+            let itemIsDir = fullname.startsWith('dir://')
+
+            if (itemIsDir) {
+                fullname = fullname.substr('dir://'.length)
+            }
+
+            if (fullname == currentPath) {
+                // always show current folder since is used to navigate Up
+                validItems.push(file)
+            } else {
+                // remove last element
+                const lastSlashIndex = Math.max(fullname.lastIndexOf('/'), fullname.lastIndexOf('\\'));
+
+                if (lastSlashIndex != -1) {
+                    itemPath = fullname.slice(0, lastSlashIndex);
+                } else {
+                    itemPath = fullname
+                }
+
+                if (currentPath === itemPath) {
+                    validItems.push(file)
+                }
+            }
+        }
+
+        self.find('[mod-role=enumeration-option]').each(function () {
+            let opt = $(this)
+            let item = opt.attr('mod-parameter-value')
+
+            if (validItems.find((file) => item === file.fullname)) {
+                opt.removeClass('mod-hidden')
+            } else {
+                opt.addClass('mod-hidden')
+            }
+        });
+    },
+
+    popDir: function() {
+        let self = $(this)
+        let current = self.data('currentPath')
+        current.pop()
+        self.customSelectPath('refreshFileList', current)
     },
 
     setValue: function (value, only_gui) {
         var self = $(this)
         self.find('[mod-role=enumeration-option]').removeClass('selected')
 
-        var selected = self.find('[mod-role=enumeration-option][mod-parameter-value="' + value + '"]')
+        // match by comparing the attribute in JS, a CSS attribute selector treats the backslashes
+        // of a Windows path as escapes. The value may come with doubled backslashes (a click)
+        // or as is (plugin value, Tone3000 download).
+        var selected = self.find('[mod-role=enumeration-option]').filter(function () {
+            const optValue = $(this).attr('mod-parameter-value')
+            return optValue === value || optValue.replace(/\\/g,'\\\\') === value
+        })
         if (selected.length === 0) {
             return
         }
@@ -2688,6 +3234,42 @@ JqueryClass('customSelectPath', baseWidget, {
             valueField.text(selected.text())
         }
 
+        // sync the current folder with the value path
+        if (self.data('initialized')) {
+            // every folder level of the option's path, '/' or '\\' separated (same as pushDir)
+            const optionPath = selected.first().attr('mod-parameter-value')
+            let newCurrent = []
+
+            for(let index = 0; index < optionPath.length; index++) {
+                if (optionPath[index] !== '/' && optionPath[index] !== '\\') continue
+                const path = optionPath.slice(0, index)
+                const folder = self.find('[mod-role=enumeration-option]').filter(function () {
+                    return $(this).attr('mod-parameter-value') === 'dir://' + path
+                })
+                if (folder.length > 0) {
+                    // full path of every folder level, same as pushDir
+                    newCurrent.push(path)
+                    // update the element UI
+                    const backArrow = self.data('icons').backArrow
+
+                    if (!folder.html().startsWith(backArrow)) {
+                        folder.html(backArrow + folder.html())
+                    }
+                }
+            }
+
+            // check if current folder is different
+            const current = self.data('currentPath')
+            let changeCurrentFolder = false
+
+            if (current.length !== newCurrent.length || !current.every((val, index) => val === newCurrent[index])) {
+                // empty the array
+                current.splice(0, current.length);
+                newCurrent.forEach(item => current.push(item))
+                // update the UI
+                self.customSelectPath('refreshFileList', current)
+            }
+        }
         if (!only_gui) {
             self.trigger('valuechange', value)
         }

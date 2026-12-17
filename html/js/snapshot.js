@@ -102,7 +102,7 @@ function SnapshotsManager(options) {
                     options.pedalPresetsWindow.find('.js-assign-all').addClass('disabled')
                 }
 
-                // Replace options value and text so we can a sequential list 0, 1, 2, etc.
+                // Replace options value and text so we get a sequential list 1, 2, 3, etc.
                 var i = 0
                 options.pedalPresetsList.children().each(function(option) {
                   var optionHtml = $(this).html()
@@ -112,7 +112,9 @@ function SnapshotsManager(options) {
                   i++
                 })
             },
-            error: function () {},
+            error: function () {
+                new Notification('error', "Failed to delete snapshot", 5000)
+            },
             cache: false,
         })
 
@@ -222,6 +224,26 @@ function SnapshotsManager(options) {
         return false
     }
 
+    /*
+     * Load a snapshot on the mod
+     */
+    this.loadPreset = function(presetId, presetName) {
+        $.ajax({
+            url: '/snapshot/load',
+            type: 'GET',
+            data: {
+                id: presetId,
+            },
+            success: function () {
+                new Notification("info", "Snapshot " + presetName + " loaded", 2000)
+            },
+            error: function () {
+                new Notification('error', "Failed to load snapshot", 5000)
+            },
+            cache: false,
+        })
+    }
+
     this.optionClicked = function (e) {
         self.hideRenameOverlay()
 
@@ -239,18 +261,7 @@ function SnapshotsManager(options) {
             options.pedalPresetsWindow.find('.js-delete').removeClass('disabled')
         }
 
-        $.ajax({
-            url: '/snapshot/load',
-            type: 'GET',
-            data: {
-                id: selectId,
-            },
-            success: function () {
-                new Notification("info", "Snapshot " + prtitle + " loaded", 2000)
-            },
-            error: function () {},
-            cache: false,
-        })
+        self.loadPreset(selectId, prtitle)
     }
 
     this.hideRenameOverlay = function () {
@@ -288,7 +299,9 @@ function SnapshotsManager(options) {
                 elem.html((parseInt(prId)+1) + "." + resp.title)
                 options.renamedCallback(resp.title)
             },
-            error: function () {},
+            error: function () {
+                new Notification('error', "Failed to rename snapshot", 5000)
+            },
             cache: false,
         })
 

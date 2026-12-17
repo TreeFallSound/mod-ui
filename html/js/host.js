@@ -39,6 +39,69 @@ $('document').ready(function() {
         }
     })
 
+    // Port groups arrive as URI strings. Turn them into objects and order
+    // the control inputs so the pedal UI can draw group boundaries.
+    // Bulk load shares one pluginData object per URI, so a second call
+    // must leave an already-resolved object alone.
+    function resolveControlPortGroups(pluginData) {
+        var inputs = pluginData.ports && pluginData.ports.control && pluginData.ports.control.input
+        if (!inputs || !inputs.length) {
+            return
+        }
+        if (inputs.some(function (port) { return port.group && typeof port.group === 'object' })) {
+            return
+        }
+
+        inputs.forEach(function (port) {
+            var groupUri = port.group
+            port.group = undefined
+            port.groupIndex = undefined
+            port.groupCssIndex = undefined
+
+            if (pluginData.portGroups && groupUri) {
+                port.group = pluginData.portGroups.find(function (group) {
+                    return group.uri === groupUri
+                })
+
+                if (port.group) {
+                    port.groupStart = false
+                    port.groupEnd = false
+                    port.groupIndex = pluginData.portGroups.indexOf(port.group)
+                    port.groupCssIndex = port.groupIndex % 32
+                }
+            }
+        })
+
+        inputs.sort(function (a, b) {
+            if (a.groupIndex < b.groupIndex) {
+                return -1
+            } else if (a.groupIndex > b.groupIndex) {
+                return 1
+            } else {
+                return a.index - b.index
+            }
+        })
+
+        var prevPort = undefined
+        inputs.forEach(function (port) {
+            if (port.group) {
+                if (prevPort === undefined || prevPort.group === undefined) {
+                    port.groupStart = true
+                } else if (prevPort.groupIndex != port.groupIndex) {
+                    port.groupStart = true
+                    if (prevPort.group) {
+                        prevPort.groupEnd = true
+                    }
+                }
+            }
+            prevPort = port
+        })
+
+        if (prevPort !== undefined && prevPort.group) {
+            prevPort.groupEnd = true
+        }
+    }
+
     ws.onmessage = function (evt) {
         var data = evt.data
         var cmd = data.split(" ",1)
@@ -126,6 +189,10 @@ $('document').ready(function() {
                 $("#mod-cpu-stats").html(sprintf("%.1f GHz / %d &deg;C",
                                                  parseInt(cpufreq)/1000000,
                                                  parseInt(cputemp)/1000))
+            } else if (cpufreq !== "0") {
+                $("#mod-cpu-stats").html(sprintf("%.1f GHz", parseInt(cpufreq)/1000000))
+            } else if (cputemp !== "0") {
+                $("#mod-cpu-stats").html(sprintf("%d &deg;C", parseInt(cputemp)/1000))
             }
             return
         }
@@ -161,6 +228,36 @@ $('document').ready(function() {
             var x = parseInt(data[1])
             var y = parseInt(data[2])
             desktop.pedalboard.pedalboard("setPluginPosition", instance, x, y)
+            return
+        }
+
+        if (cmd == "plugin_label") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var label = data[1].replace(/_/g," ")
+
+            desktop.pedalboard.pedalboard("setPluginLabel", instance, label)
+            desktop.performanceBox.data('refreshPlugins')()
+            return
+        }
+
+        if (cmd == "performance_plugin_visibility") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var visible = data[1] === "1"
+
+            desktop.pedalboard.pedalboard("setPluginPerformanceOptions", instance, { visible: visible })
+            desktop.performanceBox.data('refreshPlugins')()
+            return
+        }
+
+        if (cmd == "performance_plugin_index") {
+            data = data.split(" ", 2)
+            var instance = data[0]
+            var index = parseInt(data[1])
+
+            desktop.pedalboard.pedalboard("setPluginPerformanceOptions", instance, { index: index })
+            desktop.performanceBox.data('refreshPlugins')()
             return
         }
 
@@ -350,7 +447,7 @@ $('document').ready(function() {
         }
 
         if (cmd == "add") {
-            data         = data.split(" ",7)
+            data         = data.split(" ",10)
             var instance = data[0]
             var uri      = data[1]
             var x        = parseFloat(data[2])
@@ -360,15 +457,26 @@ $('document').ready(function() {
             var offBuild = parseInt(data[6]) != 0 // official MOD build coming from store, can be cached
             var plugins  = desktop.pedalboard.data('plugins')
             var skipModified = pb_loading
+            var label = data[7].replace(/_/g," ") // replace underscores with spaces
+            var perfview_index = parseInt(data[8])
+            var perfview_visible = parseInt(data[9]) != 0
 
             if (plugins[instance] == null) {
-                plugins[instance] = {} // register plugin
+                // register plugin; the position lets the board be fitted before it is drawn
+                plugins[instance] = { x: x, y: y }
+                // only while loading: a plugin the user drops in keeps the animated fit,
+                // and the forced one would zoom out a board they are working on at 100%
+                if (pb_loading) {
+                    desktop.pedalboard.pedalboard('adapt', true)
+                }
 
                 if (pendingPlugins !== null) {
                     // Buffered path: collect during loading_start → loading_end window
                     // and fetch all at once via /effect/bulk/ in the loading_end handler.
                     pendingPlugins.push({ instance: instance, uri: uri, x: x, y: y,
-                                         bypassed: bypassed, skipModified: skipModified })
+                                         bypassed: bypassed, skipModified: skipModified,
+                                         label: label,
+                                         perfview_index: perfview_index, perfview_visible: perfview_visible })
                 } else {
                     // Live path (post-load plugin add): unchanged from original.
                     $.ajax({
@@ -380,6 +488,7 @@ $('document').ready(function() {
                         },
                         success: function (pluginData) {
                             var instancekey = '[mod-instance="' + instance + '"]'
+                            resolveControlPortGroups(pluginData)
 
                             if (!$(instancekey).length) {
                                 var cb = function () {
@@ -390,7 +499,12 @@ $('document').ready(function() {
                                 $('#pedalboard-dashboard').arrive(instancekey, cb)
                             }
 
-                            desktop.pedalboard.pedalboard("addPlugin", pluginData, instance, bypassed, x, y, {}, null, skipModified)
+
+                            var guiOptions = {
+                                "label": label,
+                                "performance": {"index": perfview_index, "visible": perfview_visible}
+                            }
+                            desktop.pedalboard.pedalboard("addPlugin", pluginData, instance, label, bypassed, x, y, guiOptions, null, skipModified)
                         },
                         cache: offBuild,
                         dataType: 'json'
@@ -458,6 +572,11 @@ $('document').ready(function() {
             return
         }
 
+        if (cmd == "teleports") {
+            desktop.pedalboard.pedalboard("applyTeleports", JSON.parse(atob(data)))
+            return
+        }
+
         if (cmd == "act_del") {
             var uri = data
             desktop.hardwareManager.removeActuator(uri)
@@ -506,7 +625,6 @@ $('document').ready(function() {
             modified = parseInt(data[1]) != 0
             pb_loading     = true
             pendingPlugins = []
-            desktop.pedalboard.data('bulkLoading', true)
             desktop.pedalboard.data('wait').start('Loading pedalboard...')
             return
         }
@@ -531,6 +649,14 @@ $('document').ready(function() {
             // Wire arrive listener + addPlugin for one buffered entry.
             // Named function avoids loop-closure variable capture bug.
             function schedulePluginAdd(pluginData, p) {
+                if (pluginData == null) {
+                    // EffectBulk skips a plugin it cannot load, so a missing entry here
+                    // means the plugin is not installed. Skip it like the per-plugin
+                    // path does, rather than throwing and losing the rest of the load.
+                    console.log("Missing plugin:", p.uri)
+                    return
+                }
+                resolveControlPortGroups(pluginData)
                 var instancekey = '[mod-instance="' + p.instance + '"]'
                 if (!$(instancekey).length) {
                     var cb = function () {
@@ -540,7 +666,11 @@ $('document').ready(function() {
                     }
                     $('#pedalboard-dashboard').arrive(instancekey, cb)
                 }
-                desktop.pedalboard.pedalboard("addPlugin", pluginData, p.instance, p.bypassed, p.x, p.y, {}, null, p.skipModified)
+                var guiOptions = {
+                    "label": p.label,
+                    "performance": {"index": p.perfview_index, "visible": p.perfview_visible}
+                }
+                desktop.pedalboard.pedalboard("addPlugin", pluginData, p.instance, p.label, p.bypassed, p.x, p.y, guiOptions, null, p.skipModified)
             }
 
             // Run once both the bulk fetch and the snapshot name request resolve.
@@ -550,7 +680,7 @@ $('document').ready(function() {
                 }
                 desktop.pedalboard.pedalboard('scheduleAdapt', true)
                 desktop.pedalboardEmpty      = empty && !modified
-                desktop.pedalboardModified   = modified
+                desktop.setPedalboardAsModified(modified)
                 desktop.pedalboardPresetId   = snapshotId
                 desktop.pedalboardPresetName = resp.name
                 if (resp.ok) {
@@ -578,7 +708,12 @@ $('document').ready(function() {
                     finishLoading(bulkResult, snapResp)
                 }
                 desktop.getPluginsData(uriSet, function (result) {
-                    bulkResult = result
+                    bulkResult = result || {}
+                    checkBothDone()
+                }, function () {
+                    // The bulk request failed outright: keep the board load going with
+                    // no plugin data. Each missing plugin is skipped in schedulePluginAdd.
+                    bulkResult = {}
                     checkBothDone()
                 })
                 $.ajax({
@@ -598,6 +733,19 @@ $('document').ready(function() {
             var width  = data[0]
             var height = data[1]
             // TODO
+            return
+        }
+
+        if (cmd == "pb_newer_format") {
+            // pedal:formatVersion of the file is higher than what this MOD OS writes
+            data = data.split(" ",2)
+            var fileFormat = parseInt(data[0])
+            var ourFormat  = parseInt(data[1])
+            new Notification('warn',
+                             'This pedalboard was made on a newer version of MOD OS (pedalboard format ' + fileFormat +
+                             ', this version knows ' + ourFormat + '). ' +
+                             'It plays as usual, but saving it here drops what this version does not know.',
+                             10000)
             return
         }
 
@@ -655,6 +803,86 @@ $('document').ready(function() {
             } else if (action == "stop") {
                 desktop.setRecordingState(false, data[1], parseFloat(data[2]))
             }
+            return
+        }
+        if (cmd == "plugin_cpu_load") {
+            // per-plugin worst cycle, pushed by mod-host while the CPU panel is open
+            data = data.split(" ",2)
+            desktop.cpuLoadPanel.setLoad(data[0], parseFloat(data[1]))
+            return
+        }
+
+
+        if (cmd == "t3k-tone-selected") {
+            // tone selected from the t3k integration.
+            // Payload is base64 JSON so the OAuth code is not split on spaces.
+            var payload
+            try {
+                payload = JSON.parse(atob(data))
+            } catch (e) {
+                data = data.split(" ", 4)
+                payload = {
+                    instance: data[0],
+                    code: data[1],
+                    state: data[2],
+                    tone_id: parseInt(data[3], 10)
+                }
+            }
+            const t3k = desktop.pedalboard.data('T3KIntegration')
+
+            t3k.t3kToneSelected(payload.instance, payload.code, payload.state, parseInt(payload.tone_id, 10))
+            return
+        }
+
+        if (cmd == "t3k-cancel") {
+            // tone selected from the t3k integration
+            // the first paramater is the effect instance
+            const instance  = data
+            const t3k = desktop.pedalboard.data('T3KIntegration')
+
+            t3k.t3kCancel(instance)
+            return
+        }
+
+        if (cmd == "progress") {
+            // long server operation progress
+            const stringParse = function(str) {
+                // parse the string like string.split, but also support 'strings with spaces'
+                // returns an array of strings
+                const result = []
+                let current = ""
+                let state = false
+
+                for(const c of str) {
+                    if (state == true) {
+                        if (c == "'") {
+                            state = false
+                        } else {
+                            current += c
+                        }
+                    } else {
+                        if (c == "'") {
+                            state = true
+                        } else if (c == " ") {
+                            result.push(current)
+                            current = ""
+                        } else {
+                            current += c
+                        }
+                    }
+                }
+
+                if (current.length > 0) {
+                    result.push(current)
+                }
+
+                return result
+            }
+            data      = stringParse(data)
+            const source = data[0]
+            const msg = data[1].replace('\_', ' ')
+            const progress = parseInt(data[2])
+
             return
         }
     }

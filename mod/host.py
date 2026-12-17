@@ -21,15 +21,22 @@ from datetime import timedelta
 from random import randint
 from tornado import gen, iostream
 from tornado.ioloop import IOLoop, PeriodicCallback
-from PIL import Image
-import os, json, socket, time, logging
-import shutil
+from urllib.parse import quote, unquote
+import os, json, socket, time, logging, sys
+import shutil, tempfile
+
+# only used for HMI screenshots, optional
+try:
+    from PIL import Image
+except ImportError:
+    pass
 
 from mod import (
     TextFileFlusher,
     get_hardware_descriptor, get_nearest_valid_scalepoint_value, get_unique_name,
-    read_file_contents, safe_json_load, normalize_for_hw, symbolify
+    read_file_contents, safe_json_load, normalize_for_hw, os_sync, symbolify
 )
+from mod import preset_share
 from mod.addressings import Addressings
 from mod.bank import (
     list_banks, save_banks, get_last_bank_and_pedalboard, save_last_bank_and_pedalboard,
@@ -124,11 +131,11 @@ from mod.protocol import (
     Protocol, ProtocolError, process_resp,
 )
 from mod.settings import (
-    APP, LOG, DEFAULT_PEDALBOARD,
-    DATA_DIR, PRESETS_DIR, LV2_PEDALBOARDS_DIR, LV2_FACTORY_PEDALBOARDS_DIR, USER_FILES_DIR,
+    LOG, DEFAULT_PEDALBOARD, DEVICE_HOST_PORT,
+    DATA_DIR, LV2_PEDALBOARDS_DIR, LV2_PLUGIN_DIR, LV2_FACTORY_PEDALBOARDS_DIR, USER_FILES_DIR,
     PEDALBOARD_INSTANCE, PEDALBOARD_INSTANCE_ID, PEDALBOARD_URI, PEDALBOARD_TMP_DIR,
     TUNER_URI, TUNER_INSTANCE_ID, TUNER_INPUT_PORT, TUNER_MONITOR_PORT, HMI_TIMEOUT, MODEL_TYPE,
-    UNTITLED_PEDALBOARD_NAME, DEFAULT_SNAPSHOT_NAME,
+    UNTITLED_PEDALBOARD_NAME, DEFAULT_SNAPSHOT_NAME, PEDALBOARD_FORMAT_VERSION,
     MIDI_BEAT_CLOCK_SENDER_URI, MIDI_BEAT_CLOCK_SENDER_INSTANCE_ID, MIDI_BEAT_CLOCK_SENDER_OUTPUT_PORT,
 )
 from mod.tuner import (
@@ -139,7 +146,7 @@ from modtools.utils import (
     kPedalboardInfoUserOnly, kPedalboardInfoFactoryOnly,
     is_bundle_loaded, add_bundle_to_lilv_world, remove_bundle_from_lilv_world,
     is_plugin_preset_valid, rescan_plugin_presets,
-    get_plugin_info, get_plugin_info_essentials, get_pedalboard_info, get_state_port_values,
+    get_plugin_info, get_plugin_info_essentials, get_pedalboard_info, get_state_port_values, is_plugin_bypassable,
     list_plugins_in_bundle, get_all_pedalboards, get_all_user_pedalboard_names, get_pedalboard_plugin_values,
     init_jack, close_jack, get_jack_data,
     init_bypass, get_jack_port_alias, get_jack_hardware_ports,
@@ -149,7 +156,8 @@ from modtools.utils import (
     connect_jack_ports, connect_jack_midi_output_ports, disconnect_jack_ports, disconnect_all_jack_ports,
     set_truebypass_value, get_master_volume,
     set_util_callbacks, set_extra_util_callbacks, kPedalboardTimeAvailableBPB,
-    kPedalboardTimeAvailableBPM, kPedalboardTimeAvailableRolling
+    kPedalboardTimeAvailableBPM, kPedalboardTimeAvailableRolling,
+    PerformancePluginInfo
 )
 from modtools.tempo import (
     convert_port_value_to_seconds_equivalent,
@@ -212,6 +220,15 @@ def midi_port_alias_to_name(alias, withSpaces):
           .replace("/midi_capture_",space+"MIDI"+space)\
           .replace("/midi_playback_",space+"MIDI"+space)
 
+# The USB audio ports carry the device-side JACK names (capture = what the computer plays).
+# Label them by direction as seen from the computer; the port names themselves stay, saved pedalboards use them.
+def hw_audio_port_title(name):
+    if name.startswith("USB_Audio_Capture_"):
+        return "USB_From_Computer_" + name.rsplit("_",1)[-1]
+    if name.startswith("USB_Audio_Playback_"):
+        return "USB_To_Computer_" + name.rsplit("_",1)[-1]
+    return name.title().replace(" ","_")
+
 def get_all_good_and_bad_pedalboards(ptype):
     allpedals  = get_all_pedalboards(ptype)
     goodpedals = []
@@ -228,7 +245,7 @@ def get_all_good_and_bad_pedalboards(ptype):
             'broken': False,
             'factory': False,
             'hasTrialPlugins': False,
-            'uri': "file://" + DEFAULT_PEDALBOARD,
+            'uri': "file://" + quote(DEFAULT_PEDALBOARD),
             'bundle': DEFAULT_PEDALBOARD,
             'title': UNTITLED_PEDALBOARD_NAME,
             'version': 0,
@@ -310,7 +327,7 @@ class Host(object):
         self.prefs = prefs
         self.msg_callback = msg_callback
 
-        self.addr = ("localhost", 5555)
+        self.addr = ("localhost", DEVICE_HOST_PORT)
         self.readsock = None
         self.writesock = None
         self.crashed = False
@@ -326,7 +343,7 @@ class Host(object):
         self.profile = Profile(self.profile_apply, self.descriptor)
 
         self.swapped_audio_channels = self.descriptor.get('swapped_audio_channels', False)
-        self.tuner_resolution = self.descriptor.get('tuner_resolution', 16)
+        self.tuner_resolution = self.descriptor.get('tuner_resolution', 1)
 
         self.current_tuner_port = self.prefs.get("tuner-input-port", 1, int)
         self.current_tuner_mute = self.prefs.get("tuner-mutes-outputs", False, bool)
@@ -346,6 +363,7 @@ class Host(object):
         self.web_connected = False
         self.web_data_ready_counter = 0
         self.web_data_ready_ok = True
+        self.web_data_ready_time = 0
 
         self.alluserpedalboards = None
         self.allfactorypedalboards = None
@@ -371,8 +389,17 @@ class Host(object):
         self.pedalboard_path     = ""
         self.pedalboard_size     = [0,0]
         self.pedalboard_version  = 0
+        self.reload_bundle_path  = None
+        self.pedalboard_format_version = 1
         self.current_pedalboard_snapshot_id = -1
         self.pedalboard_snapshots = []
+        # while the CPU panel is open, so plugins added meanwhile get monitored too
+        self.cpu_monitor_enabled = False
+        self.pedalboard_teleports = {'names': {}, 'cables': []}
+        # Bumped whenever the board changes under the browser. A POST carries the
+        # generation it was computed from and a stale one is dropped -- the browser's
+        # teardown flags cannot cover the disconnect echoes, which arrive asynchronously.
+        self.pedalboard_teleports_gen = 0
         self.next_hmi_pedalboard_to_load = None
         self.next_hmi_pedalboard_loading = False
         self.next_hmi_bpb = [0, False, False]
@@ -396,8 +423,8 @@ class Host(object):
         # clients at the end of the chain, all managed by mod-host
         self.jack_hw_capture_prefix = "mod-host:out" if self.descriptor.get('has_noisegate', False) else "system:capture_"
 
-        # used for network-manager
-        self.jack_slave_prefix = "mod-slave"
+        # used for external connections
+        self.jack_external_prefix = "mod-external"
 
         # used for usb gadget, MUST have "c" or "p" after this prefix
         self.jack_usbgadget_prefix = "mod-usbgadget_"
@@ -532,8 +559,7 @@ class Host(object):
 
         Protocol.register_cmd_callback('DWARF', CMD_DWARF_CONTROL_SUBPAGE, self.hmi_parameter_load_subpage)
 
-        if not APP:
-            IOLoop.instance().add_callback(self.init_host)
+        IOLoop.instance().add_callback(self.init_host)
 
     def __del__(self):
         self.msg_callback("stop")
@@ -542,13 +568,19 @@ class Host(object):
     def jack_bufsize_changed(self, bufSize):
         self.msg_callback("bufsize %i" % bufSize)
 
+    # A pedalboard file whose pedal:formatVersion is higher than ours was made on a newer MOD OS.
+    # It loads anyway (unknown terms are ignored); the page tells the user that saving drops them.
+    def send_newer_format_notice(self, write, format_version):
+        if format_version > PEDALBOARD_FORMAT_VERSION:
+            write("pb_newer_format %i %i" % (format_version, PEDALBOARD_FORMAT_VERSION))
+
     def jack_port_appeared(self, name, isOutput):
         # Public entry from the JACK port scan.
         self._handle_port_appeared(charPtrToString(name), bool(isOutput), retries=6)
 
     def _handle_port_appeared(self, name, isOutput, retries):
-        if name.startswith(self.jack_slave_prefix+":"):
-            name = name.replace(self.jack_slave_prefix+":","")
+        if name.startswith(self.jack_external_prefix+":"):
+            name = name.replace(self.jack_external_prefix+":","")
             if name.startswith("midi_"):
                 ptype = "midi"
             elif name.startswith(CV_PREFIX):
@@ -559,13 +591,19 @@ class Host(object):
             index = 100 + int(name.rsplit("_",1)[-1])
             title = name.title().replace(" ","_")
             self.msg_callback("add_hw_port /graph/%s %s %i %s %i" % (name, ptype, int(isOutput), title, index))
+
+            if ptype == "audio":
+                if isOutput:
+                    self.audioportsOut.append(name)
+                else:
+                    self.audioportsIn.append(name)
             return
 
         if name.startswith(self.jack_usbgadget_prefix):
             name = name[len(self.jack_usbgadget_prefix+2):]
             ptype = "audio"
             index = 200 + int(name.rsplit("_",1)[-1])
-            title = name.title().replace(" ","_")
+            title = hw_audio_port_title(name)
             self.msg_callback("add_hw_port /graph/%s %s %i %s %i" % (name, ptype, int(isOutput), title, index))
             return
 
@@ -645,6 +683,13 @@ class Host(object):
                 break
 
         self.msg_callback("remove_hw_port /graph/%s" % (name.split(":",1)[-1]))
+
+        if name.startswith(self.jack_external_prefix+":"):
+            name = name.replace(self.jack_external_prefix+":","")
+            if name in self.audioportsIn:
+                self.audioportsIn.remove(name)
+            if name in self.audioportsOut:
+                self.audioportsOut.remove(name)
 
     def true_bypass_changed(self, left, right):
         self.msg_callback("truebypass %i %i" % (left, right))
@@ -734,7 +779,7 @@ class Host(object):
                     optdataLen = len(optdata)
 
                     if numBytesFree-optdataLen-2 < 0:
-                        print("WARNING: Preventing sending too many options to addressing (stopped at %i)" % currentNum)
+                        logging.warning("[host] Preventing sending too many options to addressing (stopped at %i)", currentNum)
                         if rvalue >= currentNum:
                             rvalue = 0.0
                         rmaximum = currentNum
@@ -792,7 +837,7 @@ class Host(object):
                                                                 ), callback, datatype='boolean')
             return
 
-        print("ERROR: Invalid addressing requested for", actuator)
+        logging.error("[host] Invalid addressing requested for %s", actuator)
         callback(False)
         return
 
@@ -822,7 +867,7 @@ class Host(object):
                 callback(True)
             return
 
-        print("ERROR: Invalid unaddressing requested")
+        logging.error("[host] Invalid unaddressing requested")
         callback(False)
         return
 
@@ -954,7 +999,7 @@ class Host(object):
         if self.hmi.initialized:
             self.hmi.set_available_pages(pages, callback)
             return
-        print("WARNING: Trying to send available pages, HMI not initialized")
+        logging.warning("[host] Trying to send available pages, HMI not initialized")
         callback(False)
 
     def addr_task_get_plugin_cv_port_op_mode(self, actuator_uri):
@@ -1058,13 +1103,13 @@ class Host(object):
 
     def wait_hmi_initialized(self, callback):
         if (self.hmi.initialized and self.profile_applied) or self.hmi.isFake():
-            print("HMI initialized right away")
+            logging.info("[host] HMI initialized right away")
             callback(True)
             return
 
         def retry():
             if (self.hmi.initialized and self.profile_applied) or self._attemptNumber >= 20:
-                print("HMI initialized FINAL", self._attemptNumber, self.hmi.initialized)
+                logging.info("[host] HMI initialized FINAL %d %d", self._attemptNumber, self.hmi.initialized)
                 del self._attemptNumber
                 if HMI_TIMEOUT > 0:
                     self.ping_hmi_start()
@@ -1072,7 +1117,7 @@ class Host(object):
             else:
                 self._attemptNumber += 1
                 IOLoop.instance().call_later(0.25, retry)
-                print("HMI initialized waiting", self._attemptNumber)
+                logging.info("[host] HMI initialized waiting %d", self._attemptNumber)
 
         self._attemptNumber = 0
         retry()
@@ -1089,7 +1134,7 @@ class Host(object):
         self.send_notmodified("remove -1")
 
         # Set directory for temporary data
-        self.send_notmodified("state_tmpdir {}".format(PEDALBOARD_TMP_DIR))
+        self.send_notmodified("state_tmpdir \"{}\"".format(PEDALBOARD_TMP_DIR))
 
         # get current transport data
         data = get_jack_data(True)
@@ -1506,7 +1551,7 @@ class Host(object):
             for i in range(startIndex, endIndex):
                 initial_state_data += ' %s %d' % (normalize_for_hw(pedalboards[i]['title']), i + self.pedalboard_index_offset)
 
-        def cb_migi_pb_prgch(_):
+        def cb_midi_pb_prgch(_):
             midi_pb_prgch = self.profile.get_midi_prgch_channel("pedalboard")
             if midi_pb_prgch >= 1 and midi_pb_prgch <= 16:
                 self.send_notmodified("monitor_midi_program %d 1" % (midi_pb_prgch-1),
@@ -1515,19 +1560,19 @@ class Host(object):
                 callback(True)
 
         def cb_footswitches(_):
-            self.setNavigateWithFootswitches(True, cb_migi_pb_prgch)
+            self.setNavigateWithFootswitches(True, cb_midi_pb_prgch)
 
         def cb_set_initial_state(_):
-            cb = cb_footswitches if self.isBankFootswitchNavigationOn() else cb_migi_pb_prgch
+            cb = cb_footswitches if self.isBankFootswitchNavigationOn() else cb_midi_pb_prgch
             self.hmi.initial_state(initial_state_data, cb)
 
         if self.hmi.initialized:
             if self.descriptor.get("hmi_bank_navigation", False):
                 self.setNavigateWithFootswitches(False, cb_set_initial_state)
             else:
-                self.hmi.initial_state(initial_state_data, cb_migi_pb_prgch)
+                self.hmi.initial_state(initial_state_data, cb_midi_pb_prgch)
         else:
-            cb_migi_pb_prgch(True)
+            cb_midi_pb_prgch(True)
 
     def start_session(self, callback):
         midi_pb_prgch, midi_ss_prgch = self.profile.get_midi_prgch_channels()
@@ -1575,7 +1620,12 @@ class Host(object):
             self.send_output_data_ready(None, None)
 
         if not self.hmi.initialized:
-            callback(True)
+            # typically initialize_hmi takes care of this but without HMI we need to do it manually
+            midi_pb_prgch, midi_ss_prgch = self.profile.get_midi_prgch_channels()
+            if midi_pb_prgch >= 1 and midi_pb_prgch <= 16:
+                self.send_notmodified("monitor_midi_program %d 1" % (midi_pb_prgch-1), callback)
+            else:
+                callback(True)
             return
         if not self.hmi.connected:
             callback(True)
@@ -1610,9 +1660,10 @@ class Host(object):
             if self.web_connected:
                 self.web_data_ready_ok = False
                 self.web_data_ready_counter += 1
+                self.web_data_ready_time = ioloop.time()
                 self.msg_callback("data_ready %i" % self.web_data_ready_counter)
                 # If msg_callback self-acknowledged (all clients were skipped), web_data_ready_ok
-                # is already True and no timer is needed. Otherwise, set a 50ms fallback so a
+                # is already True and no timer is needed. Otherwise, set a 150ms fallback so a
                 # backgrounded Chrome tab (that hasn't sent client_hidden yet) can't stall mod-host
                 # indefinitely — Chrome's JS throttles setTimeout to ~1s when backgrounded.
                 if not self.web_data_ready_ok and self.last_data_finish_handle is None:
@@ -1658,7 +1709,6 @@ class Host(object):
                     pluginData['bypassed'] = bool(value)
 
                 elif portsymbol == ":presets":
-                    print("presets changed by backend", value)
                     abort_catcher = self.abort_previous_loading_progress("process_read_message_body")
                     value = int(value)
                     if value < 0 or value >= len(pluginData['mapPresets']):
@@ -1855,6 +1905,16 @@ class Host(object):
             elif ltype == PLUGIN_LOG_ERROR:
                 logging.error("[plugin] %s", lmsg)
 
+        elif cmd == "cpu_monitor":
+            msg_data    = data.split(" ",2)
+            instance_id = int(msg_data[0])
+            # fraction of one audio cycle; the UI wants a percentage
+            load        = float(msg_data[1]) * 100.0
+
+            if instance_id in self.plugins:
+                # not "cpu_load": in mod-host that name is the global load of the whole graph
+                self.msg_callback("plugin_cpu_load %s %f" % (self.mapper.get_instance(instance_id), load))
+
         else:
             logging.error("[host] unrecognized command: %s", cmd)
 
@@ -2020,6 +2080,7 @@ class Host(object):
         websocket.write_message("truebypass %i %i" % (self.last_true_bypass_left, self.last_true_bypass_right))
         websocket.write_message("loading_start %d %d" % (int(self.pedalboard_empty), int(self.pedalboard_modified)))
         websocket.write_message("size %d %d" % (self.pedalboard_size[0], self.pedalboard_size[1]))
+        self.send_newer_format_notice(websocket.write_message, self.pedalboard_format_version)
 
         for dev_uri, (dev_id, label, labelsuffix, version) in self.addressings.cchain.hw_versions.items():
             websocket.write_message("hw_add %s %s %s %s" % (dev_uri,
@@ -2038,7 +2099,7 @@ class Host(object):
                 self.send_notmodified("monitor_midi_program %d 1" % (midi_pb_prgch-1))
             if midi_ss_prgch >= 1 and midi_ss_prgch <= 16:
                 self.send_notmodified("monitor_midi_program %d 1" % (midi_ss_prgch-1))
-            self.send_notmodified("state_tmpdir {}".format(PEDALBOARD_TMP_DIR))
+            self.send_notmodified("state_tmpdir \"{}\"".format(PEDALBOARD_TMP_DIR))
             self.send_notmodified("transport %i %f %f" % (self.transport_rolling, self.transport_bpb, self.transport_bpm))
             self.addressings.cchain.restart_if_crashed()
 
@@ -2059,7 +2120,7 @@ class Host(object):
         # Audio In
         for i in range(len(self.audioportsIn)):
             name  = self.audioportsIn[i]
-            title = name.title().replace(" ","_")
+            title = hw_audio_port_title(name)
             websocket.write_message("add_hw_port /graph/%s audio 0 %s %i" % (name, title, i+1))
 
         # Control Voltage In
@@ -2071,7 +2132,7 @@ class Host(object):
         # Audio Out
         for i in range(len(self.audioportsOut)):
             name  = self.audioportsOut[i]
-            title = name.title().replace(" ","_")
+            title = hw_audio_port_title(name)
             websocket.write_message("add_hw_port /graph/%s audio 1 %s %i" % (name, title, i+1))
 
         # Control Voltage Out
@@ -2092,7 +2153,7 @@ class Host(object):
             ports = get_jack_hardware_ports(False, False)
             for i in range(len(ports)):
                 name = ports[i]
-                if name not in midiports and not name.startswith("%s:midi_" % self.jack_slave_prefix):
+                if name not in midiports and not name.startswith("%s:midi_" % self.jack_external_prefix):
                     continue
                 alias = get_jack_port_alias(name)
 
@@ -2115,7 +2176,7 @@ class Host(object):
             ports = get_jack_hardware_ports(False, True)
             for i in range(len(ports)):
                 name = ports[i]
-                if name not in midiports and not name.startswith("%s:midi_" % self.jack_slave_prefix):
+                if name not in midiports and not name.startswith("%s:midi_" % self.jack_external_prefix):
                     continue
                 alias = get_jack_port_alias(name)
                 if alias:
@@ -2139,18 +2200,21 @@ class Host(object):
 
             rinstances[instance_id] = pluginData['instance']
 
-            websocket.write_message("add %s %s %.1f %.1f %d %s %d" % (pluginData['instance'], pluginData['uri'],
+            websocket.write_message("add %s %s %.1f %.1f %d %s %d %s %d %d" % (pluginData['instance'], pluginData['uri'],
                                                                       pluginData['x'], pluginData['y'],
                                                                       int(pluginData['bypassed']),
                                                                       pluginData['sversion'],
-                                                                      int(bool(pluginData['buildEnv']))))
+                                                                      int(bool(pluginData['buildEnv'])),
+                                                                      pluginData['slabel'],
+                                                                      int(pluginData['performance']['index']),
+                                                                      int(bool(pluginData['performance']['visible']))))
 
             if crashed:
                 self.send_notmodified("add %s %d" % (pluginData['uri'], instance_id))
 
         # load plugin state if relevant
         if crashed and self.pedalboard_path:
-            self.send_notmodified("state_load {}".format(self.pedalboard_path))
+            self.send_notmodified("state_load \"{}\"".format(self.pedalboard_path))
 
         # now load plugin parameters and addressings
         for instance_id, pluginData in self.plugins.items():
@@ -2230,6 +2294,13 @@ class Host(object):
 
         # TODO: restore HMI and CC addressings if crashed
 
+        # the same map load_pedalboard sends, because this replay is the only thing a
+        # refresh, a second tab or a reopened window gets: without it the browser draws
+        # the board with no teleports and posts that empty map back over the saved one
+        websocket.write_message("teleports %s" % b64encode(
+            json.dumps(dict(self.pedalboard_teleports,
+                            gen=self.pedalboard_teleports_gen)).encode("utf-8")).decode("utf-8"))
+
         websocket.write_message("loading_end %d %s" % (self.current_pedalboard_snapshot_id, self.pedalboard_name))
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -2237,7 +2308,7 @@ class Host(object):
 
     def add_bundle(self, bundlepath, callback):
         if is_bundle_loaded(bundlepath):
-            print("NOTE: Skipped add_bundle, already in world")
+            logging.info("[host] NOTE: Skipped add_bundle, already in world")
             callback((False, "Bundle already loaded"))
             return
 
@@ -2249,7 +2320,7 @@ class Host(object):
 
     def remove_bundle(self, bundlepath, isPluginBundle, resource, callback):
         if not is_bundle_loaded(bundlepath):
-            print("NOTE: Skipped remove_bundle, not in world")
+            logging.info("[host] NOTE: Skipped remove_bundle, not in world")
             callback((False, "Bundle not loaded"))
             return
 
@@ -2287,6 +2358,11 @@ class Host(object):
     def reset(self, bank_id, callback):
         def host_callback(ok):
             self.msg_callback("remove :all")
+            # Sent even though the map is empty: it is how the browser learns the new
+            # generation. Without one, a teleport on a never-saved board never reaches us.
+            self.msg_callback("teleports %s" % b64encode(
+                json.dumps(dict(self.pedalboard_teleports,
+                                gen=self.pedalboard_teleports_gen)).encode("utf-8")).decode("utf-8"))
             if os.path.exists(PEDALBOARD_TMP_DIR):
                 shutil.rmtree(PEDALBOARD_TMP_DIR)
             os.makedirs(PEDALBOARD_TMP_DIR)
@@ -2306,6 +2382,9 @@ class Host(object):
         self.pedalboard_path     = ""
         self.pedalboard_size     = [0,0]
         self.pedalboard_version  = 0
+        self.pedalboard_format_version = 1
+        self.pedalboard_teleports = {'names': {}, 'cables': []}
+        self.pedalboard_teleports_gen += 1
 
         if bank_id is None:
             save_last_bank_and_pedalboard(0, "")
@@ -2323,7 +2402,7 @@ class Host(object):
         plugin_data = self.plugins.get(instance_id, None)
 
         if plugin_data is None:
-            print("ERROR: Trying to set param for non-existing plugin instance %i: '%s'" % (instance_id, instance))
+            logging.error("[host] Trying to set param for non-existing plugin instance %i: '%s'", instance_id, instance)
             if callback is not None:
                 callback(False)
             return
@@ -2547,6 +2626,13 @@ class Host(object):
                                                  extinfo['microVersion'],
                                                  extinfo['minorVersion'],
                                                  extinfo['release']))
+
+            # initial performance values
+            self.maxPerformanceIndex += 1
+            performanceInfo = PerformancePluginInfo()
+            performanceInfo.visible = True
+            performanceInfo.index = self.maxPerformanceIndex
+
             self.plugins[instance_id] = {
                 "instance"    : instance,
                 "uri"         : uri,
@@ -2567,10 +2653,15 @@ class Host(object):
                 "nextPreset"  : "",
                 "buildEnv"    : extinfo['buildEnvironment'],
                 "sversion"    : sversion,
+                "label"       : "", #initial label value
+                "slabel"       : "",
+                "performance" : dict(visible=performanceInfo.visible, index=performanceInfo.index) #  extinfo['performance']
             }
 
             for output in extinfo['monitoredOutputs']:
                 self.send_notmodified("monitor_output %d %s" % (instance_id, output))
+
+            self.monitor_cpu_load_new_plugin(instance_id)
 
             for snapshot in self.pedalboard_snapshots:
                 if snapshot is None:
@@ -2581,10 +2672,13 @@ class Host(object):
                     snapshot['plugins_added'].append(instance_id)
 
             callback(True)
-            self.msg_callback("add %s %s %.1f %.1f %d %s %d" % (instance, uri, x, y,
+            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d" % (instance, uri, x, y,
                                                                 int(bypassed),
                                                                 sversion,
-                                                                int(bool(extinfo['buildEnvironment']))))
+                                                                int(bool(extinfo['buildEnvironment'])),
+                                                                "",
+                                                                performanceInfo.index,
+                                                                int(performanceInfo.visible)))
 
         self.send_modified("add %s %d" % (uri, instance_id), host_callback, datatype='int')
 
@@ -2692,11 +2786,30 @@ class Host(object):
     # -----------------------------------------------------------------------------------------------------------------
     # Host stuff - plugin values
 
+    # A message about a plugin can arrive while the pedalboard that had it is being
+    # replaced (a footswitch or MIDI event during a load, a browser request in flight
+    # during a reset). The instance is then unknown or its id not loaded yet.
+    # Returns (None, None) so the caller can drop the message instead of raising,
+    # which would close the client's websocket.
+    def _plugin_data_or_none(self, instance):
+        instance_id = self.mapper.instance_map.get(instance, None)
+        if instance_id is None:
+            return None, None
+        return instance_id, self.plugins.get(instance_id, None)
+
+    def _plugin_missing(self, instance, callback):
+        logging.warning("[host] ignoring request for plugin '%s': not loaded", instance)
+        if callback is not None:
+            callback(False)
+
     def bypass(self, instance, bypassed, callback):
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-            pluginData  = self.plugins[instance_id]
-        except KeyError:
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
+            return
+
+        if not is_plugin_bypassable(pluginData['uri']):
+            logging.warning("[host] Plugin '%s' has no bypass, ignoring", pluginData['uri'])
             if callback is not None:
                 callback(False)
             return
@@ -2715,22 +2828,13 @@ class Host(object):
 
     def param_set(self, port, value, callback):
         instance, symbol = port.rsplit("/", 1)
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-        except KeyError:
-            if callback is not None:
-                callback(False)
-            return
-
-        try:
-            pluginData = self.plugins[instance_id]
-        except KeyError:
-            if callback is not None:
-                callback(False)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
             return
 
         if symbol in pluginData['designations']:
-            print("ERROR: Trying to modify a specially designated port '%s', stop!" % symbol)
+            logging.error("[host] Trying to modify a specially designated port '%s', stop!", symbol)
             if callback is not None:
                 callback(False)
             return
@@ -2739,18 +2843,16 @@ class Host(object):
         self.send_modified("param_set %d %s %f" % (instance_id, symbol, value), callback, datatype='boolean')
 
     def patch_get(self, instance, paramuri, callback):
-        instance_id = self.mapper.get_id_without_creating(instance)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            self._plugin_missing(instance, callback)
+            return
 
         self.send_modified("patch_get %d %s" % (instance_id, paramuri), callback, datatype='boolean')
 
     def patch_set(self, instance, paramuri, value, callback):
-        instance_id = self.mapper.get_id_without_creating(instance)
-
-        try:
-            pluginData = self.plugins[instance_id]
-        except KeyError:
-            if callback is not None:
-                callback(False)
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
             return False
 
         parameter = pluginData['parameters'].get(paramuri, None)
@@ -2764,11 +2866,9 @@ class Host(object):
     
     def pi_stomp_param_get(self, port):
         instance, symbol = port.rsplit("/", 1)
-        try:
-            instance_id = self.mapper.get_id_without_creating(instance)
-        except KeyError:
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
             return None
-        pluginData  = self.plugins[instance_id]
 
         if symbol == ":bypass":
             return pluginData['bypassed']
@@ -2780,11 +2880,35 @@ class Host(object):
         return pluginData['ports'][symbol]
 
     def set_position(self, instance, x, y):
-        instance_id = self.mapper.get_id_without_creating(instance)
-        pluginData  = self.plugins[instance_id]
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
 
         pluginData['x'] = x
         pluginData['y'] = y
+
+    def set_label(self, instance, label):
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
+
+        pluginData['label'] = label
+        pluginData['slabel'] = label.replace(" ","_")
+
+    def set_performance_plugin_visibility(self, instance, visible):
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
+
+        pluginData['performance']['visible'] = visible
+
+    def set_performance_plugin_index(self, instance, index):
+        instance_id, pluginData = self._plugin_data_or_none(instance)
+        if pluginData is None:
+            return
+
+        pluginData['performance']['index'] = index
+
 
     # check if addressing is momentary or trigger, in which case we do not want to save current/changed value
     def should_save_addressing_value(self, addressing, value):
@@ -2815,27 +2939,62 @@ class Host(object):
         # fallback is true
         return True
 
-    def reload_pedalboard(self, affected_uris):
-        # Reload pedalboard if any effect in affected_uris is in use
-        # Reloading works by saving and loading current pedalboard to a tmp path
-        running_uris = dict([ (p['uri'], 1) for p in self.plugins.values() ])
-        affected = False
-        for uri in affected_uris:
-            if running_uris.get(uri.decode()):
-                affected = True
-                break
-        if not affected:
-            return
-        bundlepath = '/tmp/reloaded.pedalboard'
-        if os.path.exists(bundlepath):
-            shutil.rmtree(bundlepath)
-        os.mkdir(bundlepath)
-        self.save_state_to_ttl(bundlepath, self.pedalboard_name, 'tmp')
-        def load(ok):
+    def has_plugins_loaded(self):
+        return len(self.plugins) > 1
+
+    # Re-instantiate the running pedalboard, keeping its identity (name, path, bank, modified flag) and every
+    # unsaved change: the current state is written to a temporary bundle, the host is reset and the bundle loaded.
+    # Used after a JACK buffer size change, where mod-host only tells plugins with an LV2 options interface about
+    # the new block length and every other plugin keeps running with buffers sized for the old one.
+    def reload_current_pedalboard(self, callback):
+        name     = self.pedalboard_name
+        path     = self.pedalboard_path
+        empty    = self.pedalboard_empty
+        modified = self.pedalboard_modified
+        version  = self.pedalboard_version
+        bank_id  = self.bank_id
+        last_bank_id, last_path = get_last_bank_and_pedalboard()
+
+        # A new bundle for every reload. After a reload the file loaders have their files open through the
+        # links in the previous bundle: deleting it before "state_save" would make them save a bare name and
+        # come back empty on the second reload. The previous bundle goes once the new one is loaded.
+        oldbundlepath = self.reload_bundle_path
+        bundlepath = tempfile.mkdtemp(prefix='reloaded-', suffix='.pedalboard')
+        self.reload_bundle_path = bundlepath
+
+        self.save_state_to_ttl(bundlepath, name or 'Untitled', 'reloaded')
+
+        def loaded(ok):
             if ok:
-                self.load(bundlepath)
-            shutil.rmtree(bundlepath)
-        self.reset(None, load)
+                self.load(bundlepath, modified=modified)
+
+                # load() recorded the temporary bundle as the current pedalboard, put the real one back
+                self.pedalboard_name     = name
+                self.pedalboard_path     = path
+                self.pedalboard_empty    = empty
+                self.pedalboard_modified = modified
+                self.pedalboard_version  = version
+                self.bank_id             = bank_id
+
+                # load() also replaced the "last pedalboard" record (the temporary bundle is not in the library)
+                if last_path is not None:
+                    save_last_bank_and_pedalboard(last_bank_id, last_path)
+
+            # The new bundle stays until the next reload: load() only queues "state_load" to mod-host,
+            # which reads the bundle after this returns.
+            if oldbundlepath is not None and os.path.isdir(oldbundlepath):
+                shutil.rmtree(oldbundlepath, ignore_errors=True)
+
+            callback(ok)
+
+        # Plugin state (the file a NAM, IR or sampler loader has open) lives outside the ttl,
+        # mod-host writes it into the bundle. Without it every file loader comes back empty.
+        def state_saved(ok):
+            if not ok:
+                logging.error("[host] could not save the plugin state before the pedalboard reload")
+            self.reset(bank_id, loaded)
+
+        self.send_notmodified("state_save \"{}\"".format(bundlepath), state_saved, datatype='boolean')
 
     # -----------------------------------------------------------------------------------------------------------------
     # Host stuff - plugin presets
@@ -2862,15 +3021,15 @@ class Host(object):
             callback(False)
             return
         if self.pedalboard_path != current_pedal:
-            print("WARNING: Pedalboard changed during preset_load request")
+            logging.warning("[host] Pedalboard changed during preset_load request")
             callback(False)
             return
         if pluginData['nextPreset'] != uri:
-            print("WARNING: Preset changed during preset_load request")
+            logging.warning("[host] Preset changed during preset_load request")
             callback(False)
             return
         if abort_catcher.get('abort', False):
-            print("WARNING: Abort triggered during preset_load request, caller:", abort_catcher['caller'])
+            logging.warning("[host] Abort triggered during preset_load request, caller: %s", abort_catcher['caller'])
             callback(False)
             return
 
@@ -2885,15 +3044,15 @@ class Host(object):
             callback(False)
             return
         if self.pedalboard_path != current_pedal:
-            print("WARNING: Pedalboard changed during preset_show request")
+            logging.warning("[host] Pedalboard changed during preset_show request")
             callback(False)
             return
         if pluginData['nextPreset'] != uri:
-            print("WARNING: Preset changed during preset_load request")
+            logging.warning("[host] Preset changed during preset_load request")
             callback(False)
             return
         if abort_catcher.get('abort', False):
-            print("WARNING: Abort triggered during preset_load request, caller:", abort_catcher['caller'])
+            logging.warning("[host] Abort triggered during preset_load request, caller: %s", abort_catcher['caller'])
             callback(False)
             return
 
@@ -2908,10 +3067,10 @@ class Host(object):
 
             minimum, maximum = pluginData['ranges'][symbol]
             if value < minimum:
-                print("ERROR: preset_load with value below minimum: symbol '%s', value %f" % (symbol, value))
+                logging.error("[host] preset_load with value below minimum: symbol '%s', value %f", symbol, value)
                 value = minimum
             elif value > maximum:
-                print("ERROR: preset_load with value above maximum: symbol '%s', value %f" % (symbol, value))
+                logging.error("[host] preset_load with value above maximum: symbol '%s', value %f", symbol, value)
                 value = maximum
 
             pluginData['ports'][symbol] = value
@@ -2938,22 +3097,12 @@ class Host(object):
         pluginData   = self.plugins[instance_id]
         plugin_uri   = pluginData['uri']
         symbolname   = symbolify(name)[:32]
-        presetbundle = "%s/%s-%s.lv2" % (PRESETS_DIR, instance.replace("/graph/","",1), symbolname)
-
-        if os.path.exists(presetbundle):
-            # if presetbundle already exists, generate a new random bundle path
-            while True:
-                presetbundle = "%s/%s-%s-%i.lv2" % (PRESETS_DIR, instance.replace("/graph/","",1),
-                                                                           symbolname,
-                                                                           randint(1,99999))
-                if os.path.exists(presetbundle):
-                    continue
-                break
+        presetbundle = self._new_preset_bundle_path(instance, symbolname)
 
         def add_bundle_callback(ok):
-            preseturi = "file://%s.ttl" % os.path.join(presetbundle, symbolname)
+            preseturi = "file://%s.ttl" % quote(os.path.join(presetbundle, symbolname))
             pluginData['preset'] = preseturi
-            os.sync()
+            os_sync()
             callback({
                 'ok'    : True,
                 'bundle': presetbundle,
@@ -2962,7 +3111,7 @@ class Host(object):
 
         def host_callback(ok):
             if not ok:
-                os.sync()
+                os_sync()
                 callback({
                     'ok': False,
                 })
@@ -2970,9 +3119,9 @@ class Host(object):
             rescan_plugin_presets(plugin_uri)
             self.add_bundle(presetbundle, add_bundle_callback)
 
-        self.send_notmodified("preset_save %d \"%s\" %s %s.ttl" % (instance_id,
+        self.send_notmodified("preset_save %d \"%s\" \"%s\" %s.ttl" % (instance_id,
                                                                    name.replace('"','\\"'),
-                                                                   presetbundle,
+                                                                   presetbundle.replace('"','\\"'),
                                                                    symbolname), host_callback, datatype='boolean')
 
     def preset_save_replace(self, instance, olduri, presetbundle, name, callback):
@@ -2989,9 +3138,9 @@ class Host(object):
         symbolname   = symbolify(name)[:32]
 
         def add_bundle_callback(ok):
-            preseturi = "file://%s.ttl" % os.path.join(presetbundle, symbolname)
+            preseturi = "file://%s.ttl" % quote(os.path.join(presetbundle, symbolname))
             pluginData['preset'] = preseturi
-            os.sync()
+            os_sync()
             callback({
                 'ok'    : True,
                 'bundle': presetbundle,
@@ -3001,7 +3150,7 @@ class Host(object):
         def host_callback(ok):
             if not ok:
                 shutil.rmtree(presetbundle)
-                os.sync()
+                os_sync()
                 callback({
                     'ok': False,
                 })
@@ -3011,7 +3160,7 @@ class Host(object):
         def start(_):
             # remove old preset ttl files, without removing the whole dir
             if olduri.startswith("file:///"):
-                oldpath = olduri[7:]
+                oldpath = unquote(olduri[7:])
                 if os.path.exists(oldpath):
                     os.remove(oldpath)
                     oldpath = os.path.join(os.path.dirname(oldpath), "manifest.ttl")
@@ -3020,12 +3169,153 @@ class Host(object):
 
             rescan_plugin_presets(plugin_uri)
             pluginData['preset'] = ""
-            self.send_notmodified("preset_save %d \"%s\" %s %s.ttl" % (instance_id,
+            self.send_notmodified("preset_save %d \"%s\" \"%s\" %s.ttl" % (instance_id,
                                                                        name.replace('"','\\"'),
-                                                                       presetbundle,
+                                                                       presetbundle.replace('"','\\"'),
                                                                        symbolname), host_callback, datatype='boolean')
 
         self.remove_bundle(presetbundle, False, olduri, start)
+
+    # Export / Import as .modpreset files (preset bar, Developer Mode; always on MOD Desktop)
+
+    def _new_preset_bundle_path(self, instance, symbolname):
+        presetbundle = os.path.expanduser("%s/%s-%s.lv2") % (LV2_PLUGIN_DIR, instance.replace("/graph/","",1), symbolname)
+
+        while os.path.exists(presetbundle):
+            presetbundle = os.path.expanduser("%s/%s-%s-%i.lv2" % (LV2_PLUGIN_DIR,
+                                                                   instance.replace("/graph/","",1),
+                                                                   symbolname,
+                                                                   randint(1,99999)))
+        return presetbundle
+
+    def _plugin_version_string(self, plugin_uri):
+        info = get_plugin_info_essentials(plugin_uri)
+        return "%d.%d" % (info['minorVersion'], info['microVersion'])
+
+    def preset_export(self, instance, name, callback):
+        instance_id = self.mapper.instance_map.get(instance, None)
+        if instance_id is None or instance_id not in self.plugins:
+            callback({'ok': False, 'error': "Plugin not found"})
+            return
+
+        pluginData = self.plugins[instance_id]
+        plugin_uri = pluginData['uri']
+        name       = name.strip() or "Preset"
+        symbolname = symbolify(name)[:32]
+        tmpdir     = tempfile.mkdtemp(prefix="modpreset-")
+        bundlepath = os.path.join(tmpdir, symbolname + ".lv2")
+
+        try:
+            plugin_name = get_plugin_info(plugin_uri)['name']
+        except Exception:
+            plugin_name = instance.replace("/graph/","",1)
+
+        def host_callback(ok):
+            try:
+                if not ok:
+                    callback({'ok': False, 'error': "Could not save the plugin state"})
+                    return
+
+                header = preset_share.make_header(plugin_uri,
+                                                  self._plugin_version_string(plugin_uri),
+                                                  name,
+                                                  IMAGE_VERSION or ("desktop" if DESKTOP else ""),
+                                                  "desktop" if DESKTOP else (MODEL_TYPE or ""))
+                data, left_out = preset_share.pack(bundlepath, header)
+                callback({
+                    'ok'      : True,
+                    'data'    : data,
+                    'filename': "%s-%s%s" % (symbolify(plugin_name)[:32], symbolname, preset_share.EXTENSION),
+                    'left_out': left_out,
+                })
+            except Exception as e:
+                logging.exception(e)
+                callback({'ok': False, 'error': "Could not pack the preset"})
+            finally:
+                shutil.rmtree(tmpdir, True)
+
+        # same mod-host call as a normal save, but into a temp dir: nothing is added to the user's presets
+        self.send_notmodified("preset_save %d \"%s\" \"%s\" %s.ttl" % (instance_id,
+                                                                   name.replace('"','\\"'),
+                                                                   bundlepath.replace('"','\\"'),
+                                                                   symbolname), host_callback, datatype='boolean')
+
+    def preset_import(self, instance, data, callback):
+        instance_id = self.mapper.instance_map.get(instance, None)
+        if instance_id is None or instance_id not in self.plugins:
+            callback({'ok': False, 'error': "Plugin not found"})
+            return
+
+        pluginData = self.plugins[instance_id]
+        plugin_uri = pluginData['uri']
+
+        try:
+            preset = preset_share.unpack(data, plugin_uri)
+        except preset_share.PresetFileError as e:
+            callback({'ok': False, 'error': str(e)})
+            return
+
+        header       = preset['header']
+        name         = header['name']
+        presetbundle = self._new_preset_bundle_path(instance, symbolify(name)[:32])
+        preseturi    = "file://%s" % quote(os.path.join(presetbundle, preset['preset_file']))
+
+        warning = ""
+        theirs  = header.get('plugin_version')
+        ours    = self._plugin_version_string(plugin_uri)
+        if theirs and theirs != ours:
+            warning = "This preset was made with version %s of the plugin, this unit has %s" % (theirs, ours)
+        if header.get('files_left_out'):
+            if warning:
+                warning += ". "
+            warning += "Files used by the preset were not included"
+
+        try:
+            os.makedirs(presetbundle)
+            for filename, content in preset['files'].items():
+                with open(os.path.join(presetbundle, filename), 'wb') as fh:
+                    fh.write(content)
+        except Exception as e:
+            logging.exception(e)
+            shutil.rmtree(presetbundle, True)
+            callback({'ok': False, 'error': "Could not write the preset"})
+            return
+
+        os_sync()
+        rescan_plugin_presets(plugin_uri)
+
+        def remove_callback(_):
+            shutil.rmtree(presetbundle, True)
+            rescan_plugin_presets(plugin_uri)
+            os_sync()
+            callback({'ok': False, 'error': "This preset file is damaged"})
+
+        def add_bundle_callback(_):
+            # lilv has the last word: the preset must apply to this plugin.
+            # get_plugin_info applies the pending preset rescan first.
+            label = None
+            try:
+                for p in get_plugin_info(plugin_uri)['presets']:
+                    if p['uri'] == preseturi:
+                        label = p['label']
+                        break
+            except Exception as e:
+                logging.exception(e)
+
+            if label is None or not is_plugin_preset_valid(plugin_uri, preseturi):
+                logging.warning("[host] imported preset %s is not valid for %s", preseturi, plugin_uri)
+                self.remove_bundle(presetbundle, False, preseturi, remove_callback)
+                return
+
+            callback({
+                'ok'     : True,
+                'bundle' : presetbundle,
+                'uri'    : preseturi,
+                'name'   : label or name,
+                'warning': warning,
+            })
+
+        self.add_bundle(presetbundle, add_bundle_callback)
 
     def preset_delete(self, instance, uri, bundlepath, callback):
         instance_id = self.mapper.get_id_without_creating(instance)
@@ -3096,10 +3386,6 @@ class Host(object):
         snapshot = self.snapshot_make(name)
         self.pedalboard_snapshots[idx] = snapshot
 
-        # Write snapshots to disk immediately so external tools can detect the change
-        if self.pedalboard_path:
-            self.save_state_snapshots(self.pedalboard_path)
-
         return True
 
     def snapshot_saveas(self, name):
@@ -3146,7 +3432,7 @@ class Host(object):
             is_hmi_snapshot = True
 
             if snapshot is None:
-                print("ERROR: Asked to load an invalid HMI preset, number", idx)
+                logging.error("[host] Asked to load an invalid HMI preset, number %d", idx)
                 callback(False)
                 return
 
@@ -3159,7 +3445,7 @@ class Host(object):
             is_hmi_snapshot = False
 
             if snapshot is None:
-                print("ERROR: Asked to load an invalid pedalboard snapshot, number", idx)
+                logging.error("[host] Asked to load an invalid pedalboard snapshot, number %d", idx)
                 callback(False)
                 return
 
@@ -3171,7 +3457,7 @@ class Host(object):
 
         for instance, data in snapshot['data'].items():
             if abort_catcher.get('abort', False):
-                print("WARNING: Abort triggered during snapshot_load request, caller:", abort_catcher['caller'])
+                logging.warning("[host] Abort triggered during snapshot_load request, caller: %s", abort_catcher['caller'])
                 callback(False)
                 return
 
@@ -3334,10 +3620,14 @@ class Host(object):
         # callback must be last action
         callback(True)
 
+    def save_snapshots_to_disk(self):
+        if self.pedalboard_path:
+            self.save_state_snapshots(self.pedalboard_path)
+
     @gen.coroutine
     def page_load(self, idx, abort_catcher, callback):
         if not self.addressings.addressing_pages:
-            print("ERROR: hmi next page not supported")
+            logging.error("[host] hmi next page not supported")
             callback(False)
             return
 
@@ -3355,7 +3645,7 @@ class Host(object):
 
         for uri, addressings in self.addressings.hmi_addressings.items():
             if abort_catcher.get('abort', False):
-                print("WARNING: Abort triggered during page_load request, caller:", abort_catcher['caller'])
+                logging.warning("[host] Abort triggered during page_load request, caller: %s", abort_catcher['caller'])
                 callback(False)
                 return
 
@@ -3420,7 +3710,7 @@ class Host(object):
                                    "audio_to_slave_",
                                    "midi_from_slave_",
                                    "midi_to_slave_")):
-                return "%s:%s" % (self.jack_slave_prefix, data[2])
+                return "%s:%s" % (self.jack_external_prefix, data[2])
 
             if data[2].startswith("USB_Audio_Capture_"):
                 return "%s:%s" % (self.jack_usbgadget_prefix+"c", data[2])
@@ -3463,7 +3753,7 @@ class Host(object):
 
     def connect(self, port_from, port_to, callback):
         if (port_from, port_to) in self.connections:
-            print("NOTE: Requested connection already exists")
+            logging.info("[host] NOTE: Requested connection already exists")
             callback(True)
             return
 
@@ -3473,7 +3763,7 @@ class Host(object):
                 self.connections.append((port_from, port_to))
                 self.msg_callback("connect %s %s" % (port_from, port_to))
             else:
-                print("ERROR: backend failed to connect ports: '%s' => '%s'" % (port_from, port_to))
+                logging.error("[host] backend failed to connect ports: '%s' => '%s'", port_from, port_to)
 
         self.send_modified("connect %s %s" % (self._fix_host_connection_port(port_from),
                                               self._fix_host_connection_port(port_to)),
@@ -3486,14 +3776,14 @@ class Host(object):
             self.msg_callback("disconnect %s %s" % (port_from, port_to))
 
             if not ok:
-                print("ERROR: disconnect '%s' => '%s' failed" % (port_from, port_to))
+                logging.error("[host] disconnect '%s' => '%s' failed", port_from, port_to)
 
             self.pedalboard_modified = True
 
             try:
                 self.connections.remove((port_from, port_to))
             except:
-                print("NOTE: Requested '%s' => '%s' connection doesn't exist" % (port_from, port_to))
+                logging.info("[host] NOTE: Requested '%s' => '%s' connection doesn't exist", port_from, port_to)
 
         if len(self.connections) == 0:
             return host_callback(False)
@@ -3502,21 +3792,21 @@ class Host(object):
         try:
             port_from_2 = self._fix_host_connection_port(port_from)
         except:
-            print("NOTE: Requested '%s' source port doesn't exist, assume disconnected" % port_from)
+            logging.info("[host] NOTE: Requested '%s' source port doesn't exist, assume disconnected", port_from)
             return host_callback(True)
 
         try:
             port_to_2 = self._fix_host_connection_port(port_to)
         except:
-            print("NOTE: Requested '%s' target port doesn't exist, assume disconnected" % port_to)
+            logging.info("[host] NOTE: Requested '%s' target port doesn't exist, assume disconnected", port_to)
             return host_callback(True)
 
-        host_callback(disconnect_jack_ports(port_from_2, port_to_2))
+        self.send_modified("disconnect %s %s" % (port_from_2, port_to_2), host_callback, datatype='boolean')
 
     # -----------------------------------------------------------------------------------------------------------------
     # Host stuff - load & save
 
-    def load(self, bundlepath, isDefault=False, abort_catcher=None):
+    def load(self, bundlepath, isDefault=False, abort_catcher=None, modified=False):
         first_pedalboard = self.first_pedalboard
         self.first_pedalboard = False
 
@@ -3542,13 +3832,15 @@ class Host(object):
                         'available': False,
                     },
                     'version': 0,
+                    'formatVersion': 1,
                 }
 
         if bundlepath == DEFAULT_PEDALBOARD:
             pb['title'] = "" if isDefault else "Default"
 
-        self.msg_callback("loading_start %i 0" % int(isDefault))
+        self.msg_callback("loading_start %i %i" % (int(isDefault), int(modified)))
         self.msg_callback("size %d %d" % (pb['width'],pb['height']))
+        self.send_newer_format_notice(self.msg_callback, pb.get('formatVersion', 1))
 
         midi_aggregated_mode = not pb.get('midi_separated_mode', True)
         midi_loopback = pb.get('midi_loopback', False)
@@ -3572,10 +3864,11 @@ class Host(object):
                                             p.split(":",1)[-1]) for p in get_jack_hardware_ports(False, True))
 
         else:
-            mappedOldMidiIns  = {}
-            mappedOldMidiOuts = {}
-            mappedNewMidiIns  = {}
-            mappedNewMidiOuts = {}
+            mappedOldMidiIns   = {}
+            mappedOldMidiOuts  = {}
+            mappedOldMidiOuts2 = {}
+            mappedNewMidiIns   = {}
+            mappedNewMidiOuts  = {}
 
         curmidisymbols = []
         for port_symbol, port_alias, _ in self.midiports:
@@ -3707,7 +4000,7 @@ class Host(object):
             self.set_transport_rolling(self.transport_rolling, False, True, False, False)
 
         if abort_catcher is not None and abort_catcher.get('abort', False):
-            print("WARNING: Abort triggered during PB load request 1, caller:", abort_catcher['caller'])
+            logging.warning("[host] Abort triggered during PB load request 1, caller: %s", abort_catcher['caller'])
             return
 
         self.send_notmodified("transport %i %f %f" % (self.transport_rolling,
@@ -3724,18 +4017,40 @@ class Host(object):
         else:
             motos = {}
 
+        if pb['plugins']:
+            self.maxPerformanceIndex = max(p['performance']['index'] for p in pb['plugins'])
+        else:
+            self.maxPerformanceIndex = 0
+
+        # fix performance index for pedalboards saved without it (modpedal#performanceIndex absent):
+        # after every plugin that has one, in instanceNumber order
+        for p in sorted((p for p in pb['plugins'] if p['performance']['index'] < 0),
+                        key=lambda p: (p['instanceNumber'], p['instance'])):
+            self.maxPerformanceIndex += 1
+            p['performance']['index'] = self.maxPerformanceIndex
+            logging.info("[host] plugin %s added performance view index: %d" % (p['instance'], self.maxPerformanceIndex))
+
         self.load_pb_plugins(pb['plugins'], instances, rinstances, motos)
         self.load_pb_connections(pb['connections'], mappedOldMidiIns, mappedOldMidiOuts,
                                                     mappedNewMidiIns, mappedNewMidiOuts)
 
         if bundlepath:
             self.load_pb_snapshots(bundlepath)
-            self.send_notmodified("state_load {}".format(bundlepath))
+            self.load_pb_teleports(bundlepath, mappedOldMidiIns, mappedOldMidiOuts,
+                                                mappedNewMidiIns, mappedNewMidiOuts)
+            self.msg_callback("teleports %s" % b64encode(
+                json.dumps(dict(self.pedalboard_teleports,
+                                gen=self.pedalboard_teleports_gen)).encode("utf-8")).decode("utf-8"))
+            self.send_notmodified("state_load \"{}\"".format(bundlepath))
             self.load_pb_parameters()
             self.addressings.load(bundlepath, instances, skippedPortAddressings, abort_catcher)
+        else:
+            # No bundle, so no message went out -- and so the generation must NOT advance.
+            # Bumping silently would make every later POST look stale and be dropped.
+            self.pedalboard_teleports = {'names': {}, 'cables': []}
 
         if abort_catcher is not None and abort_catcher.get('abort', False):
-            print("WARNING: Abort triggered during PB load request 2, caller:", abort_catcher['caller'])
+            logging.warning("[host] Abort triggered during PB load request 2, caller: %s", abort_catcher['caller'])
             return
 
         self.addressings.registerMappings(self.msg_callback, rinstances)
@@ -3749,6 +4064,7 @@ class Host(object):
             self.pedalboard_path     = ""
             self.pedalboard_size     = [0,0]
             self.pedalboard_version  = 0
+            self.pedalboard_format_version = 1
             # Don't override MIDI mode for default pedalboards - use the mode from the pedalboard
             # self.midi_aggregated_mode = True
             #save_last_bank_and_pedalboard(0, "")
@@ -3759,6 +4075,7 @@ class Host(object):
             self.pedalboard_path     = bundlepath
             self.pedalboard_size     = [pb['width'],pb['height']]
             self.pedalboard_version  = pb['version']
+            self.pedalboard_format_version = pb.get('formatVersion', 1)
 
             if bundlepath and (bundlepath.startswith(LV2_PEDALBOARDS_DIR) or
                                bundlepath.startswith(LV2_FACTORY_PEDALBOARDS_DIR)):
@@ -3766,7 +4083,7 @@ class Host(object):
             else:
                 save_last_bank_and_pedalboard(0, "")
 
-            os.sync()
+            os_sync()
 
         return self.pedalboard_name
 
@@ -3836,6 +4153,72 @@ class Host(object):
 
                 parameter[0] = param[0]
                 self.msg_callback("patch_set %s 1 %s %s %s" % (instance, uri, parameter[1], parameter[0]))
+    def load_pb_teleports(self, bundlepath, mappedOldMidiIns, mappedOldMidiOuts,
+                                             mappedNewMidiIns, mappedNewMidiOuts):
+        # Purely a drawing hint for the web ui: which cables are drawn split, and what the
+        # outputs they leave from are called. A missing or broken file simply means none.
+        data = safe_json_load(os.path.join(bundlepath, "teleports.json"), dict)
+        names = data.get('names', {})
+        cables = data.get('cables', [])
+        if not isinstance(names, dict):
+            names = {}
+        if not isinstance(cables, list):
+            cables = []
+
+        # Midi hardware ports get different names between boots, which is why connections
+        # are stored under an alias and remapped on load. Teleports name the same ports and
+        # need the same trip, or they miss their jack and are dropped.
+        def remap(port, old, new):
+            if not port.startswith("/graph/"):
+                return port
+            symbol = port[len("/graph/"):]
+            if symbol not in old:
+                return port
+            try:
+                return "/graph/%s" % new[old[symbol]]
+            except KeyError:
+                # the device is not plugged in this time; leave it alone rather than guess,
+                # and the browser will simply find no jack for it
+                return port
+
+        # source -> the Ins maps, target -> the Outs maps. That reads backwards and is not:
+        # a midi hardware capture device is registered as a graph OUTPUT, so it is the
+        # SOURCE of a cable, and mappedNewMidiIns is the map built from capture ports.
+        # load_pb_connections pairs them this way and is the authority.
+        remappedNames = {}
+        for port, name in names.items():
+            remappedNames[remap(port, mappedOldMidiIns, mappedNewMidiIns)] = name
+
+        remappedCables = []
+        for cable in cables:
+            if not isinstance(cable, str) or " -> " not in cable:
+                continue
+            source, target = cable.split(" -> ", 1)
+            remappedCables.append("%s -> %s" % (remap(source, mappedOldMidiIns, mappedNewMidiIns),
+                                                remap(target, mappedOldMidiOuts, mappedNewMidiOuts)))
+
+        self.pedalboard_teleports = {'names': remappedNames, 'cables': remappedCables}
+        self.pedalboard_teleports_gen += 1
+
+    def set_teleports(self, data, pbgen):
+        # A POST computed from a board that is already gone must not land on this one.
+        # Timing cannot exclude them: the disconnect echoes arrive well after the reset.
+        if pbgen != self.pedalboard_teleports_gen:
+            return
+        names = data.get('names', {}) if isinstance(data, dict) else {}
+        cables = data.get('cables', []) if isinstance(data, dict) else []
+        teleports = {
+            'names': names if isinstance(names, dict) else {},
+            'cables': cables if isinstance(cables, list) else [],
+        }
+        # the browser posts the whole map whenever anything could have changed one, which
+        # includes events that changed nothing at all -- a usb midi device being unplugged
+        # reaches removeItemFromCanvas. An identical map is not an edit and must not dirty
+        # the pedalboard.
+        if teleports == self.pedalboard_teleports:
+            return
+        self.pedalboard_teleports = teleports
+        self.pedalboard_modified = True
 
     def load_pb_plugins(self, plugins, instances, rinstances, motos):
         for p in plugins:
@@ -3925,7 +4308,7 @@ class Host(object):
 
             # make sure preset is valid
             if p['preset'] and not is_plugin_preset_valid(p['uri'], p['preset']):
-                print("WARNING: preset '%s' was not valid" % p['preset'])
+                logging.warning("[host] preset '%s' was not valid" % p['preset'])
                 p['preset'] = ""
 
             self.plugins[instance_id] = pluginData = {
@@ -3951,6 +4334,9 @@ class Host(object):
                                                           extinfo['microVersion'],
                                                           extinfo['minorVersion'],
                                                           extinfo['release'])),
+                "label"       : p['label'],
+                "slabel"      : p['label'].replace(' ', '_') if p['label'] is not None else "", # replace spaces with _
+                "performance" : dict((prop, p['performance'].get(prop)) for prop in p['performance'].keys())
             }
 
             self.send_notmodified("add %s %d" % (p['uri'], instance_id))
@@ -3958,11 +4344,14 @@ class Host(object):
             if p['bypassed']:
                 self.send_notmodified("bypass %d 1" % (instance_id,))
 
-            self.msg_callback("add %s %s %.1f %.1f %d %s %d" % (instance,
+            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d" % (instance,
                                                                 p['uri'], p['x'], p['y'],
                                                                 int(p['bypassed']),
                                                                 pluginData['sversion'],
-                                                                int(bool(extinfo['buildEnvironment']))))
+                                                                int(bool(extinfo['buildEnvironment'])),
+                                                                pluginData['slabel'],
+                                                                int(p['performance']['index']),
+                                                                int(bool(p['performance']['visible']))))
 
             if p['bypassCC']['channel'] >= 0 and p['bypassCC']['control'] >= 0:
                 pluginData['addressings'][':bypass'] = self.addressings.add_midi(instance_id, ":bypass",
@@ -4014,6 +4403,8 @@ class Host(object):
 
             for output in extinfo['monitoredOutputs']:
                 self.send_notmodified("monitor_output %d %s" % (instance_id, output))
+
+            self.monitor_cpu_load_new_plugin(instance_id)
 
     def load_pb_connections(self, connections, mappedOldMidiIns, mappedOldMidiOuts,
                                                mappedNewMidiIns, mappedNewMidiOuts):
@@ -4107,11 +4498,11 @@ class Host(object):
         save_last_bank_and_pedalboard(0, bundlepath)
 
         def state_saved_cb(ok):
-            os.sync()
+            os_sync()
             callback(True, bundlepath, newTitle)
 
         # ask host to save any needed extra state
-        self.send_notmodified("state_save {}".format(bundlepath), state_saved_cb, datatype='boolean')
+        self.send_notmodified("state_save \"{}\"".format(bundlepath), state_saved_cb, datatype='boolean')
 
         return bundlepath, newTitle
 
@@ -4119,6 +4510,7 @@ class Host(object):
         self.save_state_manifest(bundlepath, titlesym)
         self.save_state_addressings(bundlepath)
         self.save_state_snapshots(bundlepath)
+        self.save_state_teleports(bundlepath)
         self.save_state_mainfile(bundlepath, title, titlesym)
 
     def save_state_manifest(self, bundlepath, titlesym):
@@ -4147,6 +4539,17 @@ class Host(object):
             instances[instance_id] = plugin['instance']
 
         self.addressings.save(bundlepath, instances)
+
+    def save_state_teleports(self, bundlepath):
+        # Deliberately NOT in save_state_snapshots: the four snapshot routes reach that
+        # through save_snapshots_to_disk, so renaming a snapshot would commit -- or, via
+        # the remove branch, erase -- teleport state the user never saved.
+        teleportsfile = os.path.join(bundlepath, "teleports.json")
+        if self.pedalboard_teleports['names'] or self.pedalboard_teleports['cables']:
+            with TextFileFlusher(teleportsfile) as fh:
+                json.dump(self.pedalboard_teleports, fh, indent=4)
+        elif os.path.exists(teleportsfile):
+            os.remove(teleportsfile)
 
     def save_state_snapshots(self, bundlepath):
         for snapshot in self.pedalboard_snapshots:
@@ -4184,17 +4587,19 @@ class Host(object):
         midiportsOut  = []
         midiportAlias = {}
 
-        for port_symbol, port_alias, _ in self.midiports:
-            if ";" in port_symbol:
-                inp, outp = port_symbol.split(";",1)
-                midiportsIn.append(inp)
-                midiportsOut.append(outp)
-                title_in, title_out = port_alias.split(";",1)
-                midiportAlias[inp]  = title_in
-                midiportAlias[outp] = title_out
-            else:
-                midiportsIn.append(port_symbol)
-                midiportAlias[port_symbol] = port_alias
+        # TODO support for other kinds of aliases
+        if sys.platform != "win32":
+            for port_symbol, port_alias, _ in self.midiports:
+                if ";" in port_symbol:
+                    inp, outp = port_symbol.split(";",1)
+                    midiportsIn.append(inp)
+                    midiportsOut.append(outp)
+                    title_in, title_out = port_alias.split(";",1)
+                    midiportAlias[inp]  = title_in
+                    midiportAlias[outp] = title_out
+                else:
+                    midiportsIn.append(port_symbol)
+                    midiportAlias[port_symbol] = port_alias
 
         # Arcs (connections)
         arcs = ""
@@ -4225,13 +4630,16 @@ _:b%i
     lv2:minorVersion %i ;
     mod:builderVersion %i ;
     mod:releaseNumber %i ;
+    pedal:instanceLabel "%s" ;
     lv2:port <%s> ;
     lv2:prototype <%s> ;
+    pedal:performanceVisible %s ;
+    pedal:performanceIndex %i ;
     pedal:instanceNumber %i ;
     pedal:preset <%s> ;
     a ingen:Block .
 """ % (instance, pluginData['x'], pluginData['y'], "false" if pluginData['bypassed'] else "true",
-       info['microVersion'], info['minorVersion'], info['builder'], info['release'],
+       info['microVersion'], info['minorVersion'], info['builder'], info['release'], pluginData['label'].replace('\\','\\\\').replace('"','\\"'),
        "> ,\n             <".join(tuple("%s/%s" % (instance, port['symbol']) for port in (info['ports']['audio']['input']+
                                                                                           info['ports']['audio']['output']+
                                                                                           info['ports']['control']['input']+
@@ -4241,7 +4649,11 @@ _:b%i
                                                                                           info['ports']['midi']['input']+
                                                                                           info['ports']['midi']['output']+
                                                                                           [{'symbol': ":bypass"}]))),
-       pluginData['uri'], instance_id, pluginData['preset'])
+       pluginData['uri'],
+       "true" if pluginData['performance']['visible'] else "false",
+       pluginData['performance']['index'],
+       instance_id,
+       pluginData['preset'])
 
             # audio input
             for port in info['ports']['audio']['input']:
@@ -4427,7 +4839,7 @@ _:b%i
     lv2:symbol "%s" ;
     a lv2:AudioPort ,
         lv2:InputPort .
-""" % (port, index, port.title().replace("_"," "), port)
+""" % (port, index, hw_audio_port_title(port).replace("_"," "), port)
 
         # Ports (CV In)
         for port in self.cvportsIn:
@@ -4453,7 +4865,7 @@ _:b%i
     lv2:symbol "%s" ;
     a lv2:AudioPort ,
         lv2:OutputPort .
-""" % (port, index, port.title().replace("_"," "), port)
+""" % (port, index, hw_audio_port_title(port).replace("_"," "), port)
 
         # Ports (CV Out)
         for port in self.cvportsOut:
@@ -4574,13 +4986,14 @@ _:b%i
     pedal:addressings <addressings.json> ;
     pedal:screenshot <screenshot.png> ;
     pedal:thumbnail <thumbnail.png> ;
+    pedal:formatVersion %i ;
     pedal:version %i ;
     ingen:polyphony 1 ;
 """ % (arcs, blocks, ports,
        title.replace('"','\\"'),
        self.descriptor.get('name', 'Unknown').replace('"','\\"'),
        MODEL_TYPE,
-       self.pedalboard_size[0], self.pedalboard_size[1], self.pedalboard_version)
+       self.pedalboard_size[0], self.pedalboard_size[1], PEDALBOARD_FORMAT_VERSION, self.pedalboard_version)
 
         # Arcs (connections)
         if len(self.connections) > 0:
@@ -4690,7 +5103,7 @@ _:b%i
     @gen.coroutine
     def set_link_enabled(self):
         if self.plugins[PEDALBOARD_INSTANCE_ID]['addressings'].get(":bpm", None) is not None:
-            print("ERROR: link enabled while BPM is still addressed")
+            logging.warning("[host] link enabled while BPM is still addressed")
 
         self.send_notmodified("transport_sync link")
 
@@ -4706,7 +5119,7 @@ _:b%i
     @gen.coroutine
     def set_midi_clock_slave_enabled(self):
         if self.plugins[PEDALBOARD_INSTANCE_ID]['addressings'].get(":bpm", None) is not None:
-            print("ERROR: MIDI Clock Slave enabled while BPM is still addressed")
+            logging.warning("[host] MIDI Clock Slave enabled while BPM is still addressed")
 
         self.send_notmodified("transport_sync midi")
 
@@ -4855,6 +5268,37 @@ _:b%i
         data = get_jack_data(False)
         self.msg_callback("stats %0.1f %i" % (data['cpuLoad'], data['xruns']))
 
+        # mod-host sends nothing more until a "data_ready" is answered, and an answer can get lost.
+        # Ask again when it takes too long.
+        if self.web_connected and not self.web_data_ready_ok:
+            if IOLoop.instance().time() - self.web_data_ready_time >= 2.0:
+                self.msg_callback("data_ready %i" % self.web_data_ready_counter)
+
+    def monitor_cpu_load(self, enable, callback):
+        """Subscribe to (or stop) per-plugin CPU reporting for every loaded plugin.
+
+        mod-host pushes "cpu_monitor <id> <load>" on the feedback socket whenever a
+        plugin beats its own worst cycle of the current feedback round (the record is
+        reset on every output_data_ready), so nothing is polled. The UI keeps the peak
+        across rounds; enabling again also resets mod-host's records."""
+        self.cpu_monitor_enabled = enable
+        instances = list(self.plugins.keys())
+
+        if not instances:
+            callback(True)
+            return
+
+        self.send_notmodified("monitor_cpu_load %d %d %s" % (1 if enable else 0,
+                                                             len(instances),
+                                                             " ".join(str(i) for i in instances)),
+                              callback, datatype='boolean')
+
+    def monitor_cpu_load_new_plugin(self, instance_id):
+        # The instance list is sent when the panel opens, so a plugin added after that, by
+        # hand or by loading a pedalboard, joins on its own. Only its own record is reset.
+        if self.cpu_monitor_enabled:
+            self.send_notmodified("monitor_cpu_load 1 1 %d" % instance_id)
+
     def get_free_memory_value(self):
         if not self.memfile:
             return "??"
@@ -4879,11 +5323,14 @@ _:b%i
     def get_system_stats_message(self):
         memload = self.get_free_memory_value()
         cpufreq = read_file_contents(self.cpufreqfile, "0")
-        try:
-            cputemp = read_file_contents(self.thermalfile, "0")
-        except OSError:
-            cputemp = "0"
-            self.thermalfile = None
+        cputemp = "0"
+
+        if self.thermalfile is not None:
+            try:
+                cputemp = read_file_contents(self.thermalfile, "0")
+            except OSError:
+                self.thermalfile = None
+
         return "sys_stats %s %s %s" % (memload, cpufreq, cputemp)
 
     def memtimer_callback(self):
@@ -4912,7 +5359,13 @@ _:b%i
             subpage = None
 
         if pluginData is None:
-            print("ERROR: Trying to address non-existing plugin instance %i: '%s'" % (instance_id, instance))
+            logging.warning("[host] Trying to address non-existing plugin instance %i: '%s'", instance_id, instance)
+            callback(False)
+            return
+
+        # covers hardware, MIDI learn, MIDI CC and CV addressings alike
+        if portsymbol == ":bypass" and not is_plugin_bypassable(pluginData['uri']):
+            logging.warning("[host] Plugin '%s' has no bypass, refusing to address it", pluginData['uri'])
             callback(False)
             return
 
@@ -5035,7 +5488,7 @@ _:b%i
         is_hmi_actuator = self.addressings.is_hmi_actuator(actuator_uri)
 
         if is_hmi_actuator and not self.hmi.initialized:
-            print("WARNING: Cannot address to HMI at this point")
+            logging.warning("[host] Cannot address to HMI at this point")
             callback(False)
             return
 
@@ -5427,7 +5880,7 @@ _:b%i
 
     def hmi_bank_delete(self, bank_id, callback):
         if bank_id < self.userbanks_offset or bank_id - self.userbanks_offset >= len(self.userbanks):
-            print("ERROR: Trying to remove invalid bank id %i" % (bank_id))
+            logging.error("[host] Trying to remove invalid bank id %i", bank_id)
             callback(False, -1)
             return
 
@@ -5445,7 +5898,7 @@ _:b%i
                     pb_resp = pbi
                     break
             else:
-                print("ERROR: Failed to find new pedalboard id to give from All")
+                logging.error("[host] Failed to find new pedalboard id to give from All")
 
         # if current bank is after or same as bank-to-remove, shift back by 1
         elif self.bank_id >= bank_id:
@@ -5457,11 +5910,11 @@ _:b%i
 
     def hmi_bank_add_pedalboards_or_banks(self, dst_bank_id, src_bank_id, pedalboards_or_banks, callback):
         if dst_bank_id < self.userbanks_offset or dst_bank_id - self.userbanks_offset >= len(self.userbanks):
-            print("ERROR: Trying to add to invalid bank id %i" % (dst_bank_id))
+            logging.error("[host] Trying to add to invalid bank id %i", dst_bank_id)
             callback(False)
             return
         if not pedalboards_or_banks:
-            print("ERROR: There are no banks/pedalboards to add, stop")
+            logging.error("[host] There are no banks/pedalboards to add, stop")
             callback(False)
             return
 
@@ -5477,13 +5930,11 @@ _:b%i
             try:
                 bank_id = int(bank_id_str)
             except ValueError:
-                print("ERROR: bank with id %s is invalid, cannot convert to integer" % bank_id_str)
+                logging.error("[host] bank with id %s is invalid, cannot convert to integer", bank_id_str)
                 continue
             if bank_id < self.userbanks_offset or bank_id - self.userbanks_offset >= len(self.userbanks):
-                print("ERROR: Trying to add out of bounds bank id %i" % bank_id)
+                logging.error("[host] Trying to add out of bounds bank id %i", bank_id)
                 continue
-            # TODO remove this print after we verify that all works
-            print("DEBUG: added bank", self.userbanks[bank_id - self.userbanks_offset]['title'])
             dst_pedalboards += self.userbanks[bank_id - self.userbanks_offset]['pedalboards']
 
         save_banks(self.userbanks)
@@ -5493,7 +5944,7 @@ _:b%i
         first_valid_bank = 1 if self.supports_factory_banks else 0
 
         if src_bank_id < first_valid_bank or src_bank_id - self.userbanks_offset >= len(self.userbanks):
-            print("ERROR: Trying to add pedalboard from invalid bank id %i" % (src_bank_id))
+            logging.error("[host] Trying to add pedalboard from invalid bank id %i", src_bank_id)
             callback(False)
             return
 
@@ -5508,13 +5959,11 @@ _:b%i
             try:
                 pedalboard_index = int(pedalboard_index_str)
             except ValueError:
-                print("ERROR: pedalboard with id %s is invalid, cannot convert to integer" % pedalboard_index_str)
+                logging.error("[host] pedalboard with id %s is invalid, cannot convert to integer", pedalboard_index_str)
                 continue
             if pedalboard_index < 0 or pedalboard_index >= len(src_pedalboards):
-                print("ERROR: Trying to add out of bounds pedalboard id %i" % pedalboard_index)
+                logging.error("[host] Trying to add out of bounds pedalboard id %i", pedalboard_index)
                 continue
-            # TODO remove this print after we verify that all works
-            print("DEBUG: added pedalboard", src_pedalboards[pedalboard_index]['title'])
             dst_pedalboards.append(src_pedalboards[pedalboard_index])
 
         save_banks(self.userbanks)
@@ -5522,7 +5971,7 @@ _:b%i
 
     def hmi_bank_reorder_pedalboards(self, bank_id, src, dst, callback):
         if bank_id < self.userbanks_offset or bank_id - self.userbanks_offset >= len(self.userbanks):
-            print("ERROR: Trying to reorder pedalboards in invalid bank id %i" % (bank_id))
+            logging.error("[host] Trying to reorder pedalboards in invalid bank id %i", bank_id)
             callback(False)
             return
 
@@ -5554,13 +6003,12 @@ _:b%i
             return
 
         bundlepath, _ = self.save(title, True, rcallback)
-        print("hmi_pedalboard_save_as", title, "->", bundlepath)
 
         pedalboard = {
             'broken': False,
             'factory': False,
             'hasTrialPlugins': False,
-            'uri': "file://" + bundlepath,
+            'uri': "file://" + quote(bundlepath),
             'bundle': bundlepath,
             'title': title,
             'version': 0,
@@ -5573,14 +6021,14 @@ _:b%i
 
     def hmi_pedalboard_remove_from_bank(self, bank_id, pedalboard_index, callback):
         if bank_id < self.userbanks_offset or bank_id - self.userbanks_offset >= len(self.userbanks):
-            print("ERROR: Trying to remove pedalboard using out of bounds bank id %i" % (bank_id))
+            logging.error("[host] Trying to remove pedalboard using out of bounds bank id %i", bank_id)
             callback(False, -1)
             return
 
         pedalboards = self.userbanks[bank_id - self.userbanks_offset]['pedalboards']
 
         if pedalboard_index < 0 or pedalboard_index >= len(pedalboards):
-            print("ERROR: Trying to remove pedalboard using out of bounds pedalboard id %i" % (pedalboard_index))
+            logging.error("[host] Trying to remove pedalboard using out of bounds pedalboard id %i", pedalboard_index)
             callback(False, -1)
             return
 
@@ -5594,7 +6042,7 @@ _:b%i
                 pb_resp = pbi
                 break
         else:
-            print("ERROR: Failed to find removed pedalboard id to give from All")
+            logging.error("[host] Failed to find removed pedalboard id to give from All")
             pb_resp = -1
 
         callback(True, pb_resp)
@@ -5711,15 +6159,17 @@ _:b%i
     # -----------------------------------------------------------------------------------------------------------------
 
     def bank_config_enabled_callback(self, _):
-        print("NOTE: bank config done")
+        logging.info("[host] bank config done")
 
     def load_different_callback(self, ok):
         if self.next_hmi_pedalboard_to_load is None:
             return
         if ok:
-            print("NOTE: Delayed loading of %i:%i has started" % self.next_hmi_pedalboard_to_load)
+            logging.info("[host] Delayed loading of %i:%i has started",
+                         self.next_hmi_pedalboard_to_load[0], self.next_hmi_pedalboard_to_load[1])
         else:
-            print("ERROR: Delayed loading of %i:%i failed!" % self.next_hmi_pedalboard_to_load)
+            logging.error("[host] Delayed loading of %i:%i failed!",
+                         self.next_hmi_pedalboard_to_load[0], self.next_hmi_pedalboard_to_load[1])
 
     def hmi_load_bank_pedalboard(self, bank_id, pedalboard_index, callback, from_hmi=True):
         logging.debug("hmi load bank pedalboard")
@@ -5854,7 +6304,7 @@ _:b%i
         logging.debug("hmi load pedalboard snapshot")
 
         if snapshot_id < 0 or snapshot_id >= len(self.pedalboard_snapshots):
-            print("ERROR: Trying to load pedalboard using out of bounds pedalboard id %i" % (snapshot_id))
+            logging.error("[host] Trying to load pedalboard using out of bounds pedalboard id %i", snapshot_id)
             callback(False)
             return
 
@@ -5924,7 +6374,7 @@ _:b%i
         try:
             instance = self.mapper.get_instance(instance_id)
         except KeyError:
-            print("WARNING: hmi_or_cc_parameter_set requested for non-existing plugin")
+            logging.warning("[host] hmi_or_cc_parameter_set requested for non-existing plugin")
             callback(False)
             return
 
@@ -6002,14 +6452,14 @@ _:b%i
                     callback(False)
                     logging.exception(e)
             else:
-                print("ERROR: Trying to set value for the wrong pedalboard port:", portsymbol)
+                logging.error("[host] Trying to set value for the wrong pedalboard port: %s", portsymbol)
                 callback(False)
                 return
 
         else:
             oldvalue = pluginData['ports'].get(portsymbol, None)
             if oldvalue is None:
-                print("WARNING: hmi_or_cc_parameter_set requested for non-existing port", portsymbol)
+                logging.warning("[host] hmi_or_cc_parameter_set requested for non-existing port %s", portsymbol)
                 callback(False)
                 return
 
@@ -6304,7 +6754,7 @@ _:b%i
             return
 
         def host_callback(ok):
-            os.sync()
+            os_sync()
             callback(True)
 
         logging.debug("hmi save current pedalboard")
@@ -6316,8 +6766,9 @@ _:b%i
             self.save_state_addressings(self.pedalboard_path)
 
         self.save_state_snapshots(self.pedalboard_path)
+        self.save_state_teleports(self.pedalboard_path)
         self.save_state_mainfile(self.pedalboard_path, self.pedalboard_name, titlesym)
-        self.send_notmodified("state_save {}".format(self.pedalboard_path), host_callback)
+        self.send_notmodified("state_save \"{}\"".format(self.pedalboard_path), host_callback)
 
     def hmi_reset_current_pedalboard(self, callback):
         logging.debug("hmi reset current pedalboard")
@@ -6337,7 +6788,7 @@ _:b%i
 
         for p in pb_values:
             if abort_catcher.get('abort', False):
-                print("WARNING: Abort triggered during reset_current_pedalboard request, caller:", abort_catcher['caller'])
+                logging.warning("[host] Abort triggered during reset_current_pedalboard request, caller: %s", abort_catcher['caller'])
                 callback(False)
                 return
 
@@ -6878,9 +7329,12 @@ _:b%i
         # Extra MIDI Outs
         ports = get_jack_hardware_ports(False, True)
         for port in ports:
-            if not port.startswith(("system:midi_", "nooice")):
+            if port.startswith("system_midi:"):
+                alias = port[12:].replace(" (in)","")
+            elif not port.startswith(("system:midi_", "nooice")):
                 continue
-            alias = get_jack_port_alias(port)
+            else:
+                alias = get_jack_port_alias(port)
             if not alias:
                 continue
             title = midi_port_alias_to_name(alias, True)
@@ -6889,9 +7343,12 @@ _:b%i
         # Extra MIDI Ins
         ports = get_jack_hardware_ports(False, False)
         for port in ports:
-            if not port.startswith(("system:midi_", "nooice")):
+            if port.startswith("system_midi:"):
+                alias = port[12:].replace(" (out)","")
+            elif not port.startswith(("system:midi_", "nooice")):
                 continue
-            alias = get_jack_port_alias(port)
+            else:
+                alias = get_jack_port_alias(port)
             if not alias:
                 continue
             title = midi_port_alias_to_name(alias, True)
@@ -7118,7 +7575,7 @@ _:b%i
 
         # skip alsamixer related things on intermediate/boot
         if not isIntermediate:
-            apply_mixer_values(values, self.descriptor.get("platform", None))
+            apply_mixer_values(values)
 
         if self.hmi.initialized:
             try:
@@ -7132,3 +7589,5 @@ _:b%i
         self.profile_applied = True
 
     # -----------------------------------------------------------------------------------------------------------------
+    def notify_progress(self, source, msg, perc, args: str = ""):
+        self.msg_callback("progress %s '%s' %s %s" % (source, msg, perc, args))

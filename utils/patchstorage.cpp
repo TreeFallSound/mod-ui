@@ -25,7 +25,8 @@ static int patchstorage_read_all(patchstorage_info_t *info, FILE *f)
     int fd = fileno(f);
 
     struct stat stat;
-    fstat(fd, &stat);
+    if (fstat(fd, &stat) != 0)
+        return -errno;
 
     off_t n = stat.st_size;
 
@@ -62,6 +63,9 @@ int patchstorage_read_info(patchstorage_info_t *info, const char *bundleuri)
 
     int result;
     char *bundlepath = lilv_file_abspath(bundleuri);
+    if (!bundlepath)
+        return -ENOENT;
+
     char pspath[PATH_MAX+1];
     strncpy(pspath, bundlepath, PATH_MAX);
     pspath[PATH_MAX] = '\0';

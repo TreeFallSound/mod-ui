@@ -5,12 +5,17 @@
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import sys
 import time
 import tarfile
+import urllib.parse
+import unicodedata
 
 try:
     sys.modules['tornado'] = __import__('tornado')
@@ -20,35 +25,41 @@ except ModuleNotFoundError:
 from base64 import b64decode, b64encode
 from datetime import timedelta
 from random import randint
-from signal import signal, SIGUSR1, SIGUSR2
 from tornado import gen, iostream, web, websocket
 from tornado.escape import squeeze, url_escape, xhtml_escape
 from tornado.ioloop import IOLoop
 from tornado.template import Loader
 from tornado.util import unicode_type
 from uuid import uuid4
-import urllib.request
 
+try:
+    from signal import signal, SIGUSR1, SIGUSR2
+    haveSignal = True
+except ImportError:
+    haveSignal = False
+
+from mod import hostinfo
 from mod.profile import Profile
-from mod.settings import (APP, LOG, DEV_API,
+from mod.settings import (DESKTOP, DESKTOP_UPDATE_CHECK, DESKTOP_PLATFORM, LOG, DEV_API,
                           HTML_DIR, DOWNLOAD_TMP_DIR, DEVICE_KEY, DEVICE_WEBSERVER_PORT,
-                          CLOUD_HTTP_ADDRESS, CLOUD_LABS_HTTP_ADDRESS,
-                          PLUGINS_HTTP_ADDRESS, PEDALBOARDS_HTTP_ADDRESS, CONTROLCHAIN_HTTP_ADDRESS,
+                          CLOUD_HTTP_ADDRESS, PLUGINS_HTTP_ADDRESS, PEDALBOARDS_HTTP_ADDRESS, CONTROLCHAIN_HTTP_ADDRESS,
                           USER_BANKS_JSON_FILE,
-                          LV2_PLUGIN_DIR, LV2_PEDALBOARDS_DIR, IMAGE_VERSION,
-                          UPDATE_CC_FIRMWARE_FILE, UPDATE_MOD_OS_FILE, UPDATE_MOD_OS_HERLPER_FILE, USING_256_FRAMES_FILE,
+                          LV2_PLUGIN_DIR, LV2_PEDALBOARDS_DIR, LV2_FACTORY_PEDALBOARDS_DIR, IMAGE_VERSION,
+                          UPDATE_CC_FIRMWARE_FILE, UPDATE_MOD_OS_FILE, UPDATE_MOD_OS_HERLPER_FILE,
                           DEFAULT_ICON_TEMPLATE, DEFAULT_SETTINGS_TEMPLATE, DEFAULT_ICON_IMAGE,
                           DEFAULT_PEDALBOARD, DEFAULT_SNAPSHOT_NAME, DATA_DIR, KEYS_PATH, USER_FILES_DIR, RECORDINGS_DIR,
                           FAVORITES_JSON_FILE, PREFERENCES_JSON_FILE, USER_ID_JSON_FILE,
-                          DEV_HOST, UNTITLED_PEDALBOARD_NAME, MODEL_CPU, MODEL_TYPE, PEDALBOARDS_LABS_HTTP_ADDRESS,
                           PATCHSTORAGE_ENABLED, PATCHSTORAGE_API_URL, PATCHSTORAGE_PLATFORM_ID, PATCHSTORAGE_TARGET_ID, BLOKAS_ENABLED,
-                          BLOKAS_APT_PACKAGE, BLOKAS_UPDATE_CHECK_URL)
+                          FEEDBACK_URL, API_KEY, TONE3000_CLIENT_ID, T3K_ENABLED,
+                          DEV_HOST, UNTITLED_PEDALBOARD_NAME, MODEL_CPU, MODEL_TYPE)
 
 from mod import (
-    TextFileFlusher,
+    TextFileFlusher, WINDOWS,
     check_environment, jsoncall, safe_json_load,
-    get_hardware_descriptor, get_unique_name, symbolify,
+    get_hardware_descriptor, get_unique_name, os_sync, symbolify,
 )
+from mod import pedalboard_share
+from mod.backup import backup_flags, backup_message
 from mod.bank import list_banks, save_banks, remove_pedalboard_from_banks
 from mod.sfzbuilder import (
     AUDIO_EXTENSIONS, SIDECAR_NAME,
@@ -60,9 +71,9 @@ from mod.session import SESSION
 from modtools.utils import (
     kPedalboardInfoUserOnly, kPedalboardInfoFactoryOnly, kPedalboardInfoBoth,
     init as lv2_init, cleanup as lv2_cleanup,
-    get_plugin_list, get_all_plugins, get_plugin_info, get_non_cached_plugin_info,
+    get_plugin_list, get_all_plugins, get_plugin_info, get_non_cached_plugin_info, get_plugin_info_essentials,
     get_plugin_gui, get_plugin_gui_mini,
-    get_all_pedalboards, get_all_user_pedalboard_names, get_broken_pedalboards, get_pedalboard_info,
+    get_all_pedalboards, get_all_user_pedalboard_names, get_pedalboard_info,
     get_jack_buffer_size,
     has_pedalboard_cache, reset_get_all_pedalboards_cache, update_cached_pedalboard_version,
     set_jack_buffer_size, get_jack_sample_rate, set_truebypass_value, set_process_name, reset_xruns
@@ -84,6 +95,24 @@ gState.favorites = []
 
 # Cached result of get_all_plugins() / EffectList. Invalidated on plugin install or removal.
 _plugins_list_cache = None
+
+def _broken_pedalboard_bundles():
+    """Bundles of the pedalboards that are missing at least one of their plugins.
+
+    Returns absolute bundle paths, the form list_banks() compares against.
+
+    This replaces the get_broken_pedalboards() native call. That call loads a
+    second LilvWorld and scans every pedalboard on the IOLoop, and it returns
+    lilv *URIs* ("file:///.../X.pedalboard/X.ttl") while list_banks() compares
+    bundle paths ("/.../X.pedalboard"), so its answer was never matched and the
+    filter did nothing. get_all_pedalboards() already computes the same 'broken'
+    flag from the plugin list it caches, so ask it instead. Callers that have
+    just changed the installed plugins must reset the pedalboard cache first.
+    """
+    return [pb['bundle'] for pb in get_all_pedalboards(kPedalboardInfoBoth) if pb['broken']]
+
+def mod_squeeze(text):
+    return squeeze(text.replace("\\", "\\\\").replace("'", "\\'"))
 
 @gen.coroutine
 def install_bundles_in_tmp_dir(options, callback):
@@ -140,8 +169,10 @@ def install_bundles_in_tmp_dir(options, callback):
         with open(FAVORITES_JSON_FILE, 'w') as fh:
             json.dump(gState.favorites, fh)
 
-        # Re-save banks
-        broken = get_broken_pedalboards()
+        # Re-save banks. The pedalboard cache must be dropped first: a board that was
+        # broken only because its plugin was missing is no longer broken once installed.
+        reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
+        broken = _broken_pedalboard_bundles()
         if len(broken) > 0:
             list_banks(broken)
 
@@ -150,7 +181,7 @@ def install_bundles_in_tmp_dir(options, callback):
 
         # Delete old temp files
         for bundle in os.listdir(DOWNLOAD_TMP_DIR):
-            logging.warning(f'bundle: {bundle}, msg: {msg}')
+            logging.warning('bundle: %s, msg: %s' % (bundle, msg))
             shutil.rmtree(os.path.join(DOWNLOAD_TMP_DIR, bundle))
 
         resp = {
@@ -167,24 +198,27 @@ def install_bundles_in_tmp_dir(options, callback):
             'bundles'  : bundles
         }
 
-    os.sync()
+    os_sync()
     global _plugins_list_cache
     _plugins_list_cache = None
     callback(resp)
 
 def run_command(args, cwd, callback):
+    # The command's exit is awaited on a thread and the callback posted back to the IOLoop.
+    # The previous version registered the child's stdout for epoll's HUP event (the raw
+    # mask 16): that fires on Linux only, so on macOS and Windows (MOD Desktop) the callback
+    # never ran and every request through here, plugin install included, hung for good.
     ioloop = IOLoop.instance()
     proc   = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-    def end_fileno(fileno, event):
-        ret = proc.poll()
-        if ret is None:
-            return
-        ioloop.remove_handler(fileno)
+    def wait_for_exit():
+        stdout, stderr = proc.communicate()
         if callback is not None:
-            callback((ret,) + proc.communicate())
+            ioloop.add_callback(callback, (proc.returncode, stdout, stderr))
 
-    ioloop.add_handler(proc.stdout.fileno(), end_fileno, 16)
+    thread = threading.Thread(target=wait_for_exit)
+    thread.daemon = True
+    thread.start()
 
 def install_package(filename, options, callback):
     
@@ -209,7 +243,7 @@ def install_package(filename, options, callback):
                 with tarfile.open(filename) as f:
                     bundlenames = f.getnames()
             except tarfile.ReadError as e:
-                logging.warning(f'tar file read error: {str(e)}')
+                logging.warning('tar file read error: %s' % str(e))
 
             for name in bundlenames:
                 if not any(s in name for s in ["/", "\\"]) and os.path.isdir(os.path.join(DOWNLOAD_TMP_DIR, name)):
@@ -220,7 +254,7 @@ def install_package(filename, options, callback):
         os.remove(filename)
         install_bundles_in_tmp_dir(options, callback)
     
-    logging.info(f'Installing: {filename}')
+    logging.info('Installing: %s' % filename)
     run_command(['tar','zxf', filename], DOWNLOAD_TMP_DIR, end_untar_pkgs)
 
 @gen.coroutine
@@ -235,9 +269,13 @@ def restart_services(restartJACK2, restartUI):
     lv2_cleanup()
     lv2_init()
 
+def restart_after_restore():
+    os_sync()
+    subprocess.Popen(["systemctl", "--no-block", "restart", "jack2", "mod-ui"])
+
 @gen.coroutine
 def start_restore():
-    os.sync()
+    os_sync()
     yield gen.Task(SESSION.hmi.restore, datatype='boolean')
 
 def _reset_get_all_pedalboards_cache_with_refresh_1():
@@ -436,7 +474,8 @@ class MultiPartFileReceiver(JsonRequestHandler):
 class SystemInfo(JsonRequestHandler):
     def get(self):
         hwdesc = get_hardware_descriptor()
-        uname  = os.uname()
+        # os.uname() does not exist on Windows
+        uname  = platform.uname()
 
         if os.path.exists("/etc/mod-release/system"):
             with open("/etc/mod-release/system") as fh:
@@ -444,7 +483,25 @@ class SystemInfo(JsonRequestHandler):
         else:
             sysdate = "Unknown"
 
+        controller = "Unknown"
+        if os.path.exists("/etc/mod-release/controller"):
+            with open("/etc/mod-release/controller") as fh:
+                for line in fh:
+                    if line.startswith("revision="):
+                        controller = line[len("revision="):].strip()
+                        break
+
+        uptime = None
+        try:
+            with open("/proc/uptime") as fh:
+                uptime = int(float(fh.read().split()[0]))
+        except (IOError, OSError, ValueError, IndexError):
+            pass
+
         info = {
+            "release": IMAGE_VERSION or "Unknown",
+            "controller": controller,
+            "uptime": uptime,
             "hwname": hwdesc.get('name', "Unknown"),
             "architecture": hwdesc.get('architecture', "Unknown"),
             "cpu": MODEL_CPU or hwdesc.get('cpu', "Unknown"),
@@ -458,10 +515,19 @@ class SystemInfo(JsonRequestHandler):
             "uname": {
                 "machine": uname.machine,
                 "release": uname.release,
-                "sysname": uname.sysname,
+                "sysname": uname.system,
                 "version": uname.version
             }
         }
+
+        if DESKTOP:
+            # a computer has no hardware descriptor, release file or controller:
+            # say what it is, what it runs on and what audio setup was started
+            info["host"] = hostinfo.collect([os.path.dirname(LV2_PEDALBOARDS_DIR.rstrip('/\\')), DATA_DIR])
+            info["host"]["buffer_size"] = get_jack_buffer_size()
+            info["host"]["sample_rate"] = get_jack_sample_rate()
+            if info["host"]["uptime"] is not None:
+                info["uptime"] = info["host"]["uptime"]
 
         self.write(info)
 
@@ -477,9 +543,9 @@ class SystemPreferences(JsonRequestHandler):
         self.prefs = []
 
         self.make_pref("bluetooth_name", self.OPTION_FILE_CONTENTS, "/data/bluetooth/name", str)
+        self.make_pref("jack_buffer_size", self.OPTION_FILE_CONTENTS, "/data/jack-buffer-size", int, 128)
         self.make_pref("jack_mono_copy", self.OPTION_FILE_EXISTS, "/data/jack-mono-copy")
         self.make_pref("jack_sync_mode", self.OPTION_FILE_EXISTS, "/data/jack-sync-mode")
-        self.make_pref("jack_256_frames", self.OPTION_FILE_EXISTS, "/data/using-256-frames")
         self.make_pref("separate_spdif_outs", self.OPTION_FILE_EXISTS, "/data/separate-spdif-outs")
 
         # Optional services
@@ -535,7 +601,7 @@ class SystemExeChange(JsonRequestHandler):
         if etype == "command":
             cmd = self.get_argument('cmd').split(" ",1)
             if len(cmd) == 1:
-                cmd = cmd[0]
+                cmd, cdata = cmd[0], ""
             else:
                 cmd, cdata = cmd
 
@@ -546,40 +612,33 @@ class SystemExeChange(JsonRequestHandler):
             elif cmd == "restore":
                 IOLoop.instance().add_callback(start_restore)
 
-            elif cmd == "backup-export":
-                args  = ["mod-backup", "backup"]
-                cdata = cdata.split(",")
-                if cdata[0] == "1":
-                    args.append("-d")
-                if cdata[1] == "1":
-                    args.append("-p")
-                resp  = yield gen.Task(run_command, args, None)
-                error = resp[2].decode("utf-8", errors="ignore").strip()
-                if len(error) > 1:
-                    error = error[0].title()+error[1:]+"."
+            elif cmd in ("backup-export", "backup-import"):
+                args = ["mod-backup", "backup" if cmd == "backup-export" else "restore"] + backup_flags(cdata)
+                resp = yield gen.Task(run_command, args, None)
+                ok   = resp[0] == 0
                 self.write({
-                    'ok'   : resp[0] == 0,
-                    'error': error,
+                    'ok'   : ok,
+                    'error': backup_message(resp[2]) if not ok else "",
+                    'notes': backup_message(resp[2]) if ok else "",
                 })
+                if ok and cmd == "backup-import":
+                    # restart the web interface too: it keeps settings, banks and favorites in memory
+                    IOLoop.instance().add_callback(restart_after_restore)
                 return
 
-            elif cmd == "backup-import":
-                args  = ["mod-backup", "restore"]
-                cdata = cdata.split(",")
-                if cdata[0] == "1":
-                    args.append("-d")
-                if cdata[1] == "1":
-                    args.append("-p")
-                resp = yield gen.Task(run_command, args, None)
-                error = resp[2].decode("utf-8", errors="ignore").strip()
-                if len(error) > 1:
-                    error = error[0].title()+error[1:]+"."
-                self.write({
-                    'ok'   : resp[0] == 0,
-                    'error': error,
-                })
+            elif cmd == "backup-info":
+                resp = yield gen.Task(run_command, ["mod-backup", "info"], None)
+                info = None
                 if resp[0] == 0:
-                    IOLoop.instance().add_callback(restart_services, True, False)
+                    try:
+                        info = json.loads(resp[1].decode("utf-8", errors="ignore"))
+                    except ValueError:
+                        info = None
+                self.write({
+                    'ok'   : info is not None,
+                    'info' : info,
+                    'error': backup_message(resp[2]) if info is None else "",
+                })
                 return
 
             else:
@@ -593,8 +652,7 @@ class SystemExeChange(JsonRequestHandler):
             if path not in ("autorestart-hmi",
                             "jack-mono-copy",
                             "jack-sync-mode",
-                            "separate-spdif-outs",
-                            "using-256-frames"):
+                            "separate-spdif-outs"):
                 self.write(False)
                 return
 
@@ -613,8 +671,27 @@ class SystemExeChange(JsonRequestHandler):
             path    = self.get_argument('path')
             content = self.get_argument('content').strip()
 
-            if path not in ("bluetooth/name",):
+            if path not in ("bluetooth/name",
+                            "jack-buffer-size"):
                 self.write(False)
+                return
+
+            # the buffer size also has boot-time marker files to keep in sync
+            if path == "jack-buffer-size":
+                try:
+                    size = int(content)
+                except ValueError:
+                    size = 0
+                if size not in get_allowed_buffer_sizes():
+                    self.write(False)
+                    return
+                try:
+                    save_jack_buffer_size(size)
+                except OSError as ex:
+                    logging.error("[webserver] cannot save the buffer size: %s", ex)
+                    self.write(False)
+                    return
+                self.write(True)
                 return
 
             filename = "/data/" + path
@@ -669,12 +746,12 @@ class SystemExeChange(JsonRequestHandler):
                 yield gen.Task(run_command, ["systemctl", "stop", servicename], None)
 
         if not finished:
-            os.sync()
+            os_sync()
             self.write(True)
 
     @gen.coroutine
     def reboot(self):
-        os.sync()
+        os_sync()
         yield gen.Task(run_command, ["reboot"], None)
 
 class SystemCleanup(JsonRequestHandler):
@@ -724,7 +801,7 @@ class SystemCleanup(JsonRequestHandler):
             yield gen.Task(run_command, ["systemctl", "stop", "jack2"], None)
 
         yield gen.Task(run_command, ["rm", "-rf"] + stuffToDelete, None)
-        os.sync()
+        os_sync()
 
         self.write({
             'ok'   : True,
@@ -746,7 +823,7 @@ class UpdateDownload(MultiPartFileReceiver):
         run_command(['mv', src, dst], None, self.move_file_finished)
 
     def move_file_finished(self, resp):
-        os.sync()
+        os_sync()
         self.result = True
         self.sfr_callback()
 
@@ -763,68 +840,6 @@ class UpdateBegin(JsonRequestHandler):
 
         IOLoop.instance().add_callback(start_restore)
         self.write(True)
-
-# class APTCheck(JsonRequestHandler):
-#     def get(self):
-#         current = None
-#         latest = None
-
-#         try:
-#             out = subprocess.Popen(['dpkg', '-s', BLOKAS_APT_PACKAGE], stdout=subprocess.PIPE, encoding='utf8')
-#             while True:
-#                 line = out.stdout.readline()
-#                 if not line:
-#                     break
-#                 if 'Version:' in line:
-#                     current = line.replace('Version: ', '').strip()
-#                     break
-#        
-#        except Exception as err:
-#            logging.error(err)
-#
-#        try:
-#            data = json.loads(urllib.request.urlopen(BLOKAS_UPDATE_CHECK_URL).read())
-#            latest = data.get('latest')
-#
-#        except Exception as err:
-#            logging.error(err)        
-#
-#        self.write({
-#            "current": current,
-#            "latest": latest,
-#        })
-
-class APTUpgrade(JsonRequestHandler):
-    def is_update_running():
-        proc = subprocess.Popen(['systemctl', 'is-active', 'mod-update.service'], stdout=subprocess.PIPE, encoding='utf8')
-        line = proc.stdout.readline().strip()
-        return line in ['active', 'activating']
-
-    def is_update_failed():
-        proc = subprocess.run(['systemctl', '-q', 'is-failed', 'mod-update.service'])
-        return proc.returncode == 0
-
-    def get(self):
-        error = False
-
-        try:
-            open('/tmp/mod-update', 'a').close()
-            time.sleep(3)
-            while APTUpgrade.is_update_running():
-                time.sleep(1)
-
-            error = APTUpgrade.is_update_failed()
-            logging.info(error)
-        
-        except Exception as err:
-            logging.error(err)
-            error = True
-
-        logging.info("Update complete, error: {0}".format(error))
-
-        self.write({
-            "error": error
-        })
 
 class ControlChainDownload(SimpleFileReceiver):
     destination_dir = "/tmp/cc-update"
@@ -899,6 +914,38 @@ class EffectList(JsonRequestHandler):
             _plugins_list_cache = get_all_plugins()
         self.write(_plugins_list_cache)
 
+class EffectT3KSelect(JsonRequestHandler):
+    """This is the select callback handler from tone3k integration"""
+    def get(self, instance):
+        code = self.get_query_argument('code', default=None)
+        state = self.get_query_argument('state', default=None)
+        tone_id = int(self.get_query_argument('tone_id', default=0))
+        # A non-empty string is truthy, so bool("false") would cancel a
+        # successful select. Only the explicit true values count.
+        canceled_arg = self.get_query_argument('canceled', default='')
+        canceled = str(canceled_arg).lower() in ('1', 'true', 'yes')
+
+        # if state != session.get('t3k_state'):
+        #     raise ValueError('State mismatch. Possible CSRF attack.')
+        logging.debug(" T3Keffect select callback: %s, code %s, state %s, tone_id %s, canceled %s", instance, code, state, tone_id, canceled)
+        if canceled:
+            # User exited without selecting a tone.
+            # If code is present, you can still exchange it for tokens.
+            # If code is absent, the user closed before signing in.
+            SESSION.host.msg_callback('t3k-cancel %s' % (instance))
+        else:
+            # One blob: an OAuth code can contain characters that a
+            # space-separated websocket message would split apart.
+            payload = b64encode(json.dumps({
+                'instance': instance,
+                'code': code or '',
+                'state': state or '',
+                'tone_id': tone_id,
+            }).encode('utf-8')).decode('ascii')
+            SESSION.host.msg_callback('t3k-tone-selected %s' % payload)
+
+        self.write('')
+
 class SDKEffectInstaller(EffectInstaller):
     def set_default_headers(self):
         if 'Origin' not in self.request.headers.keys():
@@ -953,6 +1000,10 @@ class SDKEffectUpdater(JsonRequestHandler):
                 'error': error
             })
             return
+
+        # /effect/list is cached; the plugin's entry is stale after a refresh
+        global _plugins_list_cache
+        _plugins_list_cache = None
 
         data = {
             'ok'       : True,
@@ -1276,6 +1327,42 @@ class EffectPresetDelete(JsonRequestHandler):
             logging.exception(e)
         self.write(ok)
 
+class EffectPresetExport(TimelessRequestHandler):
+    # Developer Mode (always on MOD Desktop): current plugin state as a .modpreset download
+    @web.asynchronous
+    @gen.engine
+    def get(self, instance):
+        name = self.get_argument('name', "")
+        resp = yield gen.Task(SESSION.host.preset_export, instance, name)
+
+        if not resp['ok']:
+            self.set_status(500)
+            self.set_header("Content-Type", "text/plain; charset=UTF-8")
+            self.write(resp['error'])
+            self.finish()
+            return
+
+        self.set_header("Content-Type", "application/octet-stream")
+        self.set_header("Content-Disposition", 'attachment; filename="%s"' % resp['filename'])
+        self.set_header("X-Modpreset-Filename", resp['filename'])
+        self.set_header("X-Modpreset-Left-Out", str(len(resp['left_out'])))
+        self.set_header("Cache-Control", "no-store")
+        self.write(resp['data'])
+        self.finish()
+
+class EffectPresetImport(JsonRequestHandler):
+    # Developer Mode (always on MOD Desktop): body = the .modpreset file
+    @web.asynchronous
+    @gen.engine
+    def post(self, instance):
+        resp = yield gen.Task(SESSION.host.preset_import, instance, self.request.body)
+        if resp['ok']:
+            try:
+                yield gen.Task(SESSION.readdress_presets, instance)
+            except Exception as e:
+                logging.exception(e)
+        self.write(resp)
+
 class RemotePedalboardWebSocket(websocket.WebSocketHandler):
     def check_origin(self, origin):
         match = re.match(r'^(\w+)://([^/]*)/?', origin)
@@ -1305,7 +1392,7 @@ class RemotePluginWebSocket(websocket.WebSocketHandler):
         protocol, domain = match.groups()
         if protocol not in ("http", "https"):
             return False
-        if domain != "mod.audio" and not domain.endswith(".mod.audio"):
+        if domain != "localhost:8010" and domain != "mod.audio" and not domain.endswith(".mod.audio"):
             return False
         return True
 
@@ -1393,6 +1480,24 @@ class ServerWebSocket(websocket.WebSocketHandler):
             x    = float(data[1])
             y    = float(data[2])
             SESSION.ws_plugin_position(inst, x, y, self)
+
+        elif cmd == "plugin_label":
+            data = data[1].split(" ",2)
+            inst = data[0]
+            label = data[1].replace("_", " ")
+            SESSION.ws_plugin_label(inst, label, self)
+
+        elif cmd == "performance_plugin_visibility":
+            data = data[1].split(" ",2)
+            inst = data[0]
+            visible = True if data[1] == "1" else False
+            SESSION.ws_performance_plugin_visibility(inst, visible, self)
+
+        elif cmd == "performance_plugin_index":
+            data = data[1].split(" ",2)
+            inst = data[0]
+            index = int(data[1])
+            SESSION.ws_performance_plugin_index(inst, index, self)
 
         elif cmd == "pb_size":
             data   = data[1].split(" ",2)
@@ -1489,11 +1594,12 @@ class PackageUninstall(JsonRequestHandler):
             }
 
         if len(removed) > 0:
-            # Re-save banks and reset cache, as pedalboards might contain the removed plugins
-            broken = get_broken_pedalboards()
+            # Re-save banks, as pedalboards might contain the removed plugins.
+            # Drop the cache first: 'broken' is computed from the installed plugins.
+            reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
+            broken = _broken_pedalboard_bundles()
             if len(broken) > 0:
                 list_banks(broken)
-                reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
             global _plugins_list_cache
             _plugins_list_cache = None
 
@@ -1639,6 +1745,132 @@ class PedalboardLoadWeb(SimpleFileReceiver):
         os.remove(filename)
         callback()
 
+# Pedalboard files (.modpedalboard): Export / Import in the Pedalboards Library.
+# Shown with Developer Mode, always on MOD Desktop.
+PEDALBOARD_IMPORT_DIR = os.path.join(tempfile.gettempdir(), "mod-pedalboard-import")
+PEDALBOARD_IMPORTS = {}
+
+def pedalboard_file_plugins(bundlepath):
+    "Plugins of a pedalboard bundle as [{uri, minorVersion, microVersion}], one entry per URI."
+    plugins = []
+    seen = set()
+    for plugin in get_pedalboard_info(bundlepath).get('plugins', []):
+        uri = plugin.get('uri')
+        if not uri or uri in seen:
+            continue
+        seen.add(uri)
+        plugins.append({
+            'uri': uri,
+            'minorVersion': plugin.get('minorVersion', 0),
+            'microVersion': plugin.get('microVersion', 0),
+        })
+    return plugins
+
+def pedalboard_file_name(title):
+    name = re.sub(r'[^A-Za-z0-9 _.()-]', '', title).strip(" .") or "pedalboard"
+    return name[:64] + pedalboard_share.EXTENSION
+
+class PedalboardFileExport(TimelessRequestHandler):
+    def get(self):
+        bundlepath = os.path.abspath(self.get_argument('bundlepath'))
+        allowed = any(bundlepath.startswith(os.path.abspath(d) + os.sep)
+                      for d in (LV2_PEDALBOARDS_DIR, LV2_FACTORY_PEDALBOARDS_DIR))
+
+        try:
+            if not allowed or not os.path.isdir(bundlepath):
+                raise pedalboard_share.PedalboardFileError("Pedalboard not found")
+            try:
+                info = get_pedalboard_info(bundlepath)
+            except Exception:
+                raise pedalboard_share.PedalboardFileError("This pedalboard cannot be read")
+            title  = info.get('title') or os.path.basename(bundlepath).rsplit(".", 1)[0]
+            files  = pedalboard_share.find_user_files(bundlepath, USER_FILES_DIR)
+            header = pedalboard_share.make_header(title,
+                                                  pedalboard_file_plugins(bundlepath),
+                                                  files,
+                                                  IMAGE_VERSION or ("desktop" if DESKTOP else ""),
+                                                  "desktop" if DESKTOP else (MODEL_TYPE or ""))
+            header['user_files_dir'] = USER_FILES_DIR
+            data = pedalboard_share.pack(bundlepath, header)
+        except pedalboard_share.PedalboardFileError as e:
+            self.set_status(500)
+            self.set_header("Content-Type", "text/plain; charset=UTF-8")
+            self.write(str(e))
+            return
+        except Exception as e:
+            logging.exception(e)
+            self.set_status(500)
+            self.set_header("Content-Type", "text/plain; charset=UTF-8")
+            self.write("Could not export the pedalboard")
+            return
+
+        filename = pedalboard_file_name(title)
+        self.set_header("Content-Type", "application/octet-stream")
+        self.set_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.set_header("X-Modpedalboard-Filename", filename)
+        self.set_header("X-Modpedalboard-Files", str(len(files)))
+        self.set_header("Cache-Control", "no-store")
+        self.write(data)
+
+class PedalboardFileImport(JsonRequestHandler):
+    # body = the .modpedalboard file. Unpacks and checks it, nothing is loaded yet.
+    def post(self):
+        shutil.rmtree(PEDALBOARD_IMPORT_DIR, True)
+        PEDALBOARD_IMPORTS.clear()
+
+        token   = uuid4().hex
+        destdir = os.path.join(PEDALBOARD_IMPORT_DIR, token)
+
+        try:
+            os.makedirs(destdir)
+            header, bundlepath = pedalboard_share.unpack(self.request.body, destdir)
+            pedalboard_share.relocate_user_files(bundlepath, header.get('user_files_dir'), USER_FILES_DIR)
+            try:
+                info    = get_pedalboard_info(bundlepath)
+                plugins = pedalboard_file_plugins(bundlepath)
+            except Exception:
+                raise pedalboard_share.PedalboardFileError("This pedalboard file is damaged")
+        except pedalboard_share.PedalboardFileError as e:
+            shutil.rmtree(destdir, True)
+            self.write({'ok': False, 'error': str(e)})
+            return
+        except Exception as e:
+            logging.exception(e)
+            shutil.rmtree(destdir, True)
+            self.write({'ok': False, 'error': "Could not read the pedalboard file"})
+            return
+
+        missing_plugins = [p['uri'] for p in plugins if get_plugin_info_essentials(p['uri']).get('error', False)]
+        missing_files   = [f for f in header['files'] if isinstance(f, str) and
+                           not os.path.exists(os.path.join(USER_FILES_DIR, *f.split("/")))]
+
+        PEDALBOARD_IMPORTS[token] = bundlepath
+        self.write({
+            'ok'            : True,
+            'token'         : token,
+            'title'         : info.get('title') or header['title'],
+            'plugins'       : plugins,
+            'missingPlugins': missing_plugins,
+            'missingFiles'  : missing_files,
+            'platform'      : header.get('platform', ""),
+            'osVersion'     : header.get('os_version', ""),
+        })
+
+class PedalboardFileLoad(JsonRequestHandler):
+    # loads a checked import as an unsaved pedalboard (the page resets the current one first)
+    def post(self):
+        bundlepath = PEDALBOARD_IMPORTS.get(self.get_argument('token'), None)
+        if bundlepath is None or not os.path.isdir(bundlepath):
+            self.write({'ok': False, 'error': "The imported pedalboard is no longer available, please import it again"})
+            return
+        try:
+            title = SESSION.load_pedalboard(bundlepath, False)
+        except Exception as e:
+            logging.exception(e)
+            self.write({'ok': False, 'error': "Could not load the pedalboard"})
+            return
+        self.write({'ok': True, 'title': title})
+
 class PedalboardFactoryCopy(JsonRequestHandler):
     def get(self):
         bundlepath = os.path.abspath(self.get_argument('bundlepath'))
@@ -1725,6 +1957,26 @@ class PedalboardImageWait(JsonRequestHandler):
             'ctime': "%.1f" % ctime,
         })
 
+class PedalboardTeleports(JsonRequestHandler):
+    def post(self):
+        # Drawing state for the web ui: which cables are drawn split, and the names of the
+        # outputs they leave. Held by the session so that a save from anywhere writes the
+        # current map rather than whatever the browser last sent along with a save.
+        try:
+            data = json.loads(self.get_argument('teleports', ''))
+        except ValueError:
+            self.write(False)
+            return
+        try:
+            # default rather than a bare get_argument: a missing argument raises
+            # MissingArgumentError, an HTTPError, which the except below would not catch
+            pbgen = int(self.get_argument('gen', ''))
+        except ValueError:
+            self.write(False)
+            return
+        SESSION.host.set_teleports(data, pbgen)
+        self.write(True)
+
 class PedalboardCvAddressingPluginPortAdd(JsonRequestHandler):
     @web.asynchronous
     @gen.engine
@@ -1765,6 +2017,7 @@ class PedalboardTransportSetSyncMode(JsonRequestHandler):
 class SnapshotSave(JsonRequestHandler):
     def post(self):
         ok = SESSION.host.snapshot_save()
+        SESSION.host.save_snapshots_to_disk()
         self.write(ok)
 
 class SnapshotSaveAs(JsonRequestHandler):
@@ -1779,7 +2032,7 @@ class SnapshotSaveAs(JsonRequestHandler):
 
         # Send WebSocket message to notify clients (e.g., pistomp) of the new snapshot
         SESSION.host.msg_callback("pedal_snapshot %d %s" % (idx, title))
-
+        SESSION.host.save_snapshots_to_disk()
         self.write({
             'ok': idx is not None,
             'id': idx,
@@ -1799,6 +2052,7 @@ class SnapshotRename(JsonRequestHandler):
 
         yield gen.Task(SESSION.host.hmi_report_ss_name_if_current, idx)
 
+        SESSION.host.save_snapshots_to_disk()
         self.write({
             'ok': ok,
             'title': title,
@@ -1808,6 +2062,7 @@ class SnapshotRemove(JsonRequestHandler):
     def get(self):
         idx = int(self.get_argument('id'))
         ok  = SESSION.host.snapshot_remove(idx)
+        SESSION.host.save_snapshots_to_disk()
         self.write(ok)
 
 class SnapshotList(JsonRequestHandler):
@@ -1939,14 +2194,40 @@ class TemplateHandler(TimelessRequestHandler):
             return url_escape(version)
         return str(int(time.time()))
 
+    def get_t3k_api_key(self):
+        # precedence: user prefs > system key file next to the MOD api key > build-time env (MOD_TONE3000_CLIENT_ID)
+        api_key = SESSION.prefs.get('t3k-api-key', None)
+
+        if not api_key and API_KEY:
+            # T3K public system (vendor) api
+            file_path = os.path.join(os.path.dirname(API_KEY), 't3k_api_key.pub')
+            if os.path.exists(file_path):
+                logging.info("T3K reading system wide apikey from: %s", file_path)
+                with open(file_path, "r", encoding="utf-8") as f:
+                    api_key = f.read().strip()
+
+        if not api_key:
+            api_key = TONE3000_CLIENT_ID
+
+        return api_key or ''
+
+    def t3k_available(self, api_key=None):
+        # Two independent conditions, and both must hold. The switch (T3K_ENABLED) is the
+        # build's decision; the publishable key is what makes the OAuth popup work at all.
+        # Without a key the entry points open a splash that only says no key is configured,
+        # so they are not offered: the button is removed, not disabled.
+        if api_key is None:
+            api_key = self.get_t3k_api_key()
+        return bool(T3K_ENABLED) and bool(api_key)
+
     def index(self):
         user_id = safe_json_load(USER_ID_JSON_FILE, dict)
 
         with open(DEFAULT_ICON_TEMPLATE, 'r') as fh:
-            default_icon_template = squeeze(fh.read().replace("'", "\\'"))
+            default_icon_template = mod_squeeze(fh.read())
 
         with open(DEFAULT_SETTINGS_TEMPLATE, 'r') as fh:
-            default_settings_template = squeeze(fh.read().replace("'", "\\'"))
+            default_settings_template = mod_squeeze(fh.read())
 
         pbname = SESSION.host.pedalboard_name
         prname = SESSION.host.snapshot_name()
@@ -1956,16 +2237,15 @@ class TemplateHandler(TimelessRequestHandler):
             fullpbname += " - " + prname
 
         hwdesc = get_hardware_descriptor()
+        t3k_api_key = self.get_t3k_api_key()
 
         context = {
             'default_icon_template': default_icon_template,
             'default_settings_template': default_settings_template,
-            'default_pedalboard': DEFAULT_PEDALBOARD,
+            'default_pedalboard': mod_squeeze(DEFAULT_PEDALBOARD),
             'cloud_url': CLOUD_HTTP_ADDRESS,
-            'cloud_labs_url': CLOUD_LABS_HTTP_ADDRESS,
             'plugins_url': PLUGINS_HTTP_ADDRESS,
             'pedalboards_url': PEDALBOARDS_HTTP_ADDRESS,
-            'pedalboards_labs_url': PEDALBOARDS_LABS_HTTP_ADDRESS,
             'controlchain_url': CONTROLCHAIN_HTTP_ADDRESS,
             'hardware_profile': b64encode(json.dumps(SESSION.get_hardware_actuators()).encode("utf-8")),
             'version': self.get_argument('v'),
@@ -1974,26 +2254,35 @@ class TemplateHandler(TimelessRequestHandler):
             'factory_pedalboards': hwdesc.get('factory_pedalboards', False),
             'platform': hwdesc.get('platform', "Unknown"),
             'addressing_pages': int(hwdesc.get('addressing_pages', 0)),
-            'lv2_plugin_dir': LV2_PLUGIN_DIR,
-            'bundlepath': SESSION.host.pedalboard_path,
-            'title':  squeeze(pbname.replace("'", "\\'")),
+            'lv2_plugin_dir': mod_squeeze(LV2_PLUGIN_DIR),
+            'bundlepath': mod_squeeze(SESSION.host.pedalboard_path),
+            'title':  mod_squeeze(pbname),
             'size': json.dumps(SESSION.host.pedalboard_size),
             'fulltitle':  xhtml_escape(fullpbname),
             'titleblend': '' if SESSION.host.pedalboard_name else 'blend',
             'dev_api_class': 'dev_api' if DEV_API else '',
-            'using_app': 'true' if APP else 'false',
-            'using_mod': 'true' if DEVICE_KEY or DEV_HOST else 'false',
-            'user_name': squeeze(user_id.get("name", "").replace("'", "\\'")),
-            'user_email': squeeze(user_id.get("email", "").replace("'", "\\'")),
+            'using_desktop': 'true' if DESKTOP else 'false',
+            # Real bool, for {% if %}. 'using_desktop' above is the *string*
+            # 'true'/'false', because it is substituted into JS; both strings
+            # are truthy, so it cannot be branched on in the template.
+            'desktop_app': DESKTOP,
+            'desktop_update_check': 'true' if DESKTOP_UPDATE_CHECK else 'false',
+            'desktop_platform': DESKTOP_PLATFORM,
+            'using_mod': 'true' if DEVICE_KEY and hwdesc.get('platform', None) is not None else 'false',
+            'user_name': mod_squeeze(user_id.get("name", "")),
+            'user_email': mod_squeeze(user_id.get("email", "")),
             'favorites': json.dumps(gState.favorites),
             'preferences': json.dumps(SESSION.prefs.prefs),
+            'feedback_url': FEEDBACK_URL,
             'bufferSize': get_jack_buffer_size(),
             'sampleRate': get_jack_sample_rate(),
-            'patchstorage_enabled': 'true' if PATCHSTORAGE_ENABLED else 'false',
+            'patchstorage_enabled': bool(PATCHSTORAGE_ENABLED),
             'patchstorage_api_url': PATCHSTORAGE_API_URL,
             'patchstorage_platform_id': PATCHSTORAGE_PLATFORM_ID,
             'patchstorage_target_id': PATCHSTORAGE_TARGET_ID,
-            'blokas_enabled': 'true' if BLOKAS_ENABLED else 'false'
+            'blokas_enabled': bool(BLOKAS_ENABLED),
+            't3k_api_key': t3k_api_key,
+            't3k_enabled': self.t3k_available(t3k_api_key)
         }
         return context
 
@@ -2001,10 +2290,10 @@ class TemplateHandler(TimelessRequestHandler):
         bundlepath = self.get_argument('bundlepath')
 
         with open(DEFAULT_ICON_TEMPLATE, 'r') as fh:
-            default_icon_template = squeeze(fh.read().replace("'", "\\'"))
+            default_icon_template = mod_squeeze(fh.read())
 
         with open(DEFAULT_SETTINGS_TEMPLATE, 'r') as fh:
-            default_settings_template = squeeze(fh.read().replace("'", "\\'"))
+            default_settings_template = mod_squeeze(fh.read())
 
         try:
             pedalboard = get_pedalboard_info(bundlepath)
@@ -2042,10 +2331,26 @@ class TemplateHandler(TimelessRequestHandler):
             'controlchain_url': CONTROLCHAIN_HTTP_ADDRESS,
             'version': self.get_argument('v'),
             'hmi_eeprom': 'true' if hwdesc.get('hmi_eeprom', False) else 'false',
+            'platform': hwdesc.get('platform', "Unknown"),
             'preferences': json.dumps(prefs),
+            'feedback_url': FEEDBACK_URL,
             'bufferSize': get_jack_buffer_size(),
+            'bufferSizes': get_allowed_buffer_sizes(),
             'sampleRate': get_jack_sample_rate(),
-            'blokas_enabled': 'true' if BLOKAS_ENABLED else 'false'
+            'blokas_enabled': bool(BLOKAS_ENABLED)
+        }
+        return context
+
+    def t3k(self):
+        context = {
+            'version': self.get_argument('v'),
+        }
+        return context
+
+    def t3ksplash(self):
+        context = {
+            'version': self.get_argument('v'),
+            't3k_api_key': self.get_t3k_api_key()
         }
         return context
 
@@ -2067,9 +2372,24 @@ class BulkTemplateLoader(TimelessRequestHandler):
                 contents = fh.read()
             self.write("TEMPLATES['%s'] = '%s';\n\n"
                        % (template[:-5],
-                          squeeze(contents.replace("'", "\\'"))
+                          mod_squeeze(contents)
                           )
                        )
+        # MOD Desktop specific templates, exposed as TEMPLATES['desktop_app_<name>'].
+        # Skipped entirely on hardware: nothing there renders them, and they are
+        # dead weight in a bundle the device parses on every load.
+        appdir = os.path.join(basedir, 'desktop-app')
+        if DESKTOP and os.path.isdir(appdir):
+            for template in os.listdir(appdir):
+                if not re.match('^[a-z_]+\.html$', template):
+                    continue
+                with open(os.path.join(appdir, template), 'r') as fh:
+                    contents = fh.read()
+                self.write("TEMPLATES['desktop_app_%s'] = '%s';\n\n"
+                           % (template[:-5],
+                              mod_squeeze(contents)
+                              )
+                           )
         self.finish()
 
     # custom call, we cannot use CachedJsonRequestHandler
@@ -2117,30 +2437,83 @@ class TrueBypass(JsonRequestHandler):
         ok = set_truebypass_value(channelName == "Right", bypassed == "true")
         self.write(ok)
 
+# JACK buffer sizes a unit may run at.
+# 64 frames is a Dwarf and Duo X option only: the Duo cannot keep up with it.
+JACK_BUFFER_SIZES = (128, 256)
+JACK_BUFFER_SIZES_WITH_64 = (64, 128, 256)
+
+def get_allowed_buffer_sizes():
+    if get_hardware_descriptor().get('platform', None) in ("dwarf", "duox"):
+        return JACK_BUFFER_SIZES_WITH_64
+    return JACK_BUFFER_SIZES
+
+def save_jack_buffer_size(size, datadir="/data"):
+    """Persist the JACK buffer size for the next boot.
+    /data/jack-buffer-size holds the number; /usr/bin/mod-jackd itself only looks for the marker files
+    /data/using-256-frames and /data/using-64-frames, so those are kept in sync with it."""
+    with open(os.path.join(datadir, "jack-buffer-size"), 'w') as fh:
+        fh.write('%d\n' % size)
+
+    for marker, markersize in ((os.path.join(datadir, "using-64-frames"), 64),
+                               (os.path.join(datadir, "using-256-frames"), 256)):
+        if size == markersize:
+            if not os.path.exists(marker):
+                with open(marker, 'wb') as fh:
+                    fh.write(b"")
+        elif os.path.exists(marker):
+            os.remove(marker)
+
+    os_sync()
+
 class SetBufferSize(JsonRequestHandler):
     def post(self, size):
         size = int(size)
+        oldsize = get_jack_buffer_size()
+
+        if size not in get_allowed_buffer_sizes():
+            self.write({
+                'ok'  : False,
+                'size': oldsize,
+            })
+            return
 
         # If running a real MOD, save this setting for next boot
         if IMAGE_VERSION is not None:
-            if size == 256:
-                with open(USING_256_FRAMES_FILE, 'w') as fh:
-                    fh.write("# if this file exists, jack will use 256 frames instead of the default 128")
-            elif os.path.exists(USING_256_FRAMES_FILE):
-                os.remove(USING_256_FRAMES_FILE)
-
-            os.sync()
+            save_jack_buffer_size(size)
 
         newsize = set_jack_buffer_size(size)
+        ok = newsize == size
         self.write({
-            'ok'  : newsize == size,
+            'ok'  : ok,
             'size': newsize,
         })
+
+        # The running plugins were instantiated for the old block length and only those with an LV2 options
+        # interface are told about the new one by mod-host: reload the pedalboard so every plugin starts afresh.
+        if ok and newsize != oldsize:
+            def reloaded(ok):
+                if not ok:
+                    logging.error("[webserver] pedalboard reload after the buffer size change failed")
+            IOLoop.instance().add_callback(SESSION.reload_current_pedalboard, reloaded)
 
 class ResetXruns(JsonRequestHandler):
     def post(self):
         reset_xruns()
         self.write(True)
+
+class CpuMonitor(JsonRequestHandler):
+    """Turn per-plugin CPU reporting on or off. Values arrive on the websocket as
+    "plugin_cpu_load <instance> <percent>", pushed by mod-host, so there is nothing to poll.
+    Enabling again resets each plugin's recorded peak."""
+    @web.asynchronous
+    @gen.engine
+    def post(self, enable):
+        try:
+            ok = yield gen.with_timeout(timedelta(seconds=5),
+                                        gen.Task(SESSION.host.monitor_cpu_load, enable == "1"))
+        except gen.TimeoutError:
+            ok = False
+        self.write(bool(ok))
 
 class SwitchCpuFreq(JsonRequestHandler):
     def post(self):
@@ -2153,11 +2526,14 @@ class SwitchCpuFreq(JsonRequestHandler):
         index = freqs.index(cur_freq) + 1
         if index >= len(freqs):
             index = 0
+        next_freq = freqs[index]
+        if cur_freq == next_freq:
+            return self.write(True)
         with open("/sys/devices/system/cpu/online", 'r') as fh:
             num_start, num_end = tuple(int(i) for i in fh.read().strip().split("-"))
         for num in range(num_start, num_end+1):
             with open("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_setspeed" % num, 'w') as fh:
-                fh.write(freqs[index])
+                fh.write(next_freq)
         self.write(True)
 
 class SetBpm(JsonRequestHandler):
@@ -2296,7 +2672,7 @@ class TokensDelete(JsonRequestHandler):
 
         if os.path.exists(tokensConf):
             os.remove(tokensConf)
-            os.sync()
+            os_sync()
 
         self.write(True)
 
@@ -2506,6 +2882,134 @@ class SfzBuilderAudio(web.StaticFileHandler):
 
         return absolute_path
 
+class FilesUpload(SimpleFileReceiver):
+    """
+    This is used by the web interface to upload a user file
+
+    Returns the path to the saved file
+    """
+    base_path = basepath = os.path.join(USER_FILES_DIR)
+    filetypes = {
+        ".nam": "nammodel",
+        ".wav": "cabsim",
+        ".aidax": "aidadspmodel"
+    }
+
+    @staticmethod
+    def sanitize_filename(filename: str, replacement: str = "-") -> str:
+        # 1. Normalize Unicode (e.g., convert accented characters like 'é' -> 'e')
+        filename = unicodedata.normalize('NFKD', filename).encode('ascii', 'ignore').decode('ascii')
+
+        # 2. Remove characters that are unsafe across OS (Windows, Linux, macOS)
+        # Allows only alphanumeric, hyphens, underscores, and dots
+        filename = re.sub(r'[^a-zA-Z0-9._\- !\+\(\)\[\]\{\}\.\,\;\:\"\']', replacement, filename)
+
+        # 3. Collapse multiple consecutive replacement characters into one
+        filename = re.sub(re.escape(replacement) + '+', replacement, filename)
+
+        # 4. Strip leading/trailing whitespaces, dots, and replacement characters
+        filename = filename.strip(' .' + replacement)
+
+        # 5. Fallback for empty strings
+        return filename or "unnamed_file"
+
+    @property
+    def destination_dir(self):
+        return '/tmp'
+
+    @web.asynchronous
+    @gen.engine
+    def process_file(self, basename, headers, callback=lambda:None):
+        # `headers` is passed by SimpleFileReceiver.post. The upload call is
+        # gen.Task(process_file, basename, headers), so omitting it makes the
+        # request fail with 500 before any file is written.
+        source_file = os.path.join(self.destination_dir, basename)
+        config = json.loads(urllib.parse.unquote(self.request.headers.get("X-Upload-Config", "{}")))
+
+        logging.info("FilesUpload %s destination filename ''%s''", source_file, config.get('filename', '') if config else 'no config available')
+        if not os.path.exists(source_file):
+            callback()
+            return
+
+        if not os.path.exists(self.destination_dir):
+            os.mkdir(self.destination_dir)
+
+        # directory: subfolder where save the file,
+        # onDirectoryConflict: what to do if directory already exists: 'rename' or merge
+        # filename: filename
+        # metadata:
+        #     are saved in the same folder with the same name of the filename and the extension from the source (eg. t3k)
+        #     the metadata file content is the values inside the data tag JSON format
+        #     {
+        #       source: 'T3K',
+        #       data: {
+        #           toneId: tone.id,
+        #           modelId: model.id
+        #       }
+        #
+        filetypes = {
+            ".nam": "nammodel",
+            ".wav": "cabsim",
+            ".aidax": "aidadspmodel"
+        }
+        model_file_name = FilesUpload.sanitize_filename(config.get('filename', basename))
+        model_base_name, ext = os.path.splitext(model_file_name)
+        filetype = config.get('filetype', None)
+
+        if filetype is None:
+            # try from the extension
+            filetype = filetypes.get(ext, 'ir')
+
+        directory, _ = FilesList._get_dir_and_extensions_for_filetype(filetype)
+        if directory is None:
+            logging.error("no directory found for filetype: %s, extension: %s", filetype, ext)
+            os.remove(source_file)
+            callback()
+            return
+        configDirectory = config.get('directory', "")
+        if configDirectory:
+            model_dir_name = FilesUpload.sanitize_filename(configDirectory)
+        else:
+            model_dir_name = ""
+        basepath = os.path.join(USER_FILES_DIR, directory) # eg. /user-files/NAM Models/
+        dirname = os.path.join(basepath, model_dir_name) # eg. /user-files/NAM Models/VOX AC 30/
+        onDirectoryConflict = config.get('onDirectoryConflict', 'merge').lower()
+        # logging.debug("model_file_name %s, model_base_name %s, ext %s, directory %s, model_dir_name %s, basepath %s, dirname %s",
+        #               model_file_name, model_base_name, ext, directory, model_dir_name, basepath, dirname)
+        if model_dir_name != "" and onDirectoryConflict == 'rename':
+            index = 0
+            while os.path.exists(dirname):
+                index += 1
+                model_dir_name = FilesUpload.sanitize_filename(configDirectory) + " {:02d}".format(index)
+                dirname = os.path.join(basepath, model_dir_name)
+
+        model_name = FilesUpload.sanitize_filename(model_base_name)
+        fullname = os.path.join(dirname, model_file_name) # eg. /user-files/NAM Models/T3K/VOX AC 30/VOX AC 30 Clean.nam
+        index = 0
+        while os.path.exists(fullname):
+            index += 1
+            model_name = FilesUpload.sanitize_filename(model_base_name) + " {:02d}".format(index)
+            model_file_name = model_name + ext
+            fullname = os.path.join(dirname, model_file_name) # eg. /user-files/NAM Models/T3K/VOX AC 30/VOX AC 30 Clean.nam
+
+        try:
+            os.makedirs(dirname, exist_ok=True)
+            shutil.move(source_file, fullname)
+        except OSError as exc:
+            logging.exception("FilesUpload could not save %s", fullname)
+            self.result = {'error': 'could not save %s: %s' % (fullname, exc)}
+            callback()
+            return
+
+        self.result = {
+            'fullname': fullname,
+            'dirname': model_dir_name,
+            'basename': model_file_name,
+            'basepath': basepath,
+            'filetype': filetype,
+        }
+        callback()
+
 class FilesList(JsonRequestHandler):
     complete_audiofile_exts = AUDIO_EXTENSIONS
 
@@ -2557,6 +3061,9 @@ class FilesList(JsonRequestHandler):
         elif filetype == "nammodel":
             return ("NAM Models", (".nam",))
 
+        elif filetype == "easyspinprog":
+            return ("Easy Spin Programs", (".json",))
+
         else:
             return (None, ())
 
@@ -2577,13 +3084,16 @@ class FilesList(JsonRequestHandler):
             if datadir is None:
                 continue
 
-            for root, dirs, files in os.walk(os.path.join(USER_FILES_DIR, datadir)):
+            basepath = os.path.join(USER_FILES_DIR, datadir)
+            for root, dirs, files in os.walk(basepath):
                 for name in tuple(name for name in sorted(files) if name.lower().endswith(extensions)):
                     fullname = os.path.join(root, name)
                     fullnames.append(fullname)
                     retfiles[fullname] = {
                         'fullname': fullname,
+                        'dirname': root[len(basepath) + 1:],
                         'basename': name,
+                        'basepath': basepath,
                         'filetype': filetype,
                     }
 
@@ -2606,9 +3116,6 @@ application = web.Application(
 
             (r"/update/download/", UpdateDownload),
             (r"/update/begin", UpdateBegin),
-
-            #(r"/apt/check", APTCheck),
-            (r"/apt/upgrade", APTUpgrade),
 
             (r"/controlchain/download/", ControlChainDownload),
             (r"/controlchain/cancel/", ControlChainCancel),
@@ -2634,6 +3141,8 @@ application = web.Application(
             (r"/effect/preset/save_new/*(/[A-Za-z0-9_/]+[^/])/?", EffectPresetSaveNew),
             (r"/effect/preset/save_replace/*(/[A-Za-z0-9_/]+[^/])/?", EffectPresetSaveReplace),
             (r"/effect/preset/delete/*(/[A-Za-z0-9_/]+[^/])/?", EffectPresetDelete),
+            (r"/effect/preset/export/*(/[A-Za-z0-9_/]+[^/])/?", EffectPresetExport),
+            (r"/effect/preset/import/*(/[A-Za-z0-9_/]+[^/])/?", EffectPresetImport),
 
             # plugin resources
             (r"/effect/image/(screenshot|thumbnail).png", EffectImage),
@@ -2643,16 +3152,22 @@ application = web.Application(
             (r"/effect/connect/*(/[A-Za-z0-9_/]+[^/]),([A-Za-z0-9_/]+[^/])/?", EffectConnect),
             (r"/effect/disconnect/*(/[A-Za-z0-9_/]+[^/]),([A-Za-z0-9_/]+[^/])/?", EffectDisconnect),
 
+            (r"/effect/t3k/select/*(/[A-Za-z0-9_/]+[^/])/?", EffectT3KSelect),
+
             (r"/package/uninstall", PackageUninstall),
 
             # pedalboard stuff
             (r"/pedalboard/list", PedalboardList),
             (r"/pedalboard/current", PedalboardCurrent),
             (r"/pedalboard/save", PedalboardSave),
+            (r"/pedalboard/teleports/?", PedalboardTeleports),
             (r"/pedalboard/pack_bundle/?", PedalboardPackBundle),
             (r"/pedalboard/load_bundle/", PedalboardLoadBundle),
             (r"/pedalboard/load_remote/*(/[A-Za-z0-9_/]+[^/])/?", PedalboardLoadRemote),
             (r"/pedalboard/load_web/", PedalboardLoadWeb),
+            (r"/pedalboard/file/export/?", PedalboardFileExport),
+            (r"/pedalboard/file/import/?", PedalboardFileImport),
+            (r"/pedalboard/file/load/?", PedalboardFileLoad),
             (r"/pedalboard/factorycopy/", PedalboardFactoryCopy),
             (r"/pedalboard/info/", PedalboardInfo),
             (r"/pedalboard/remove/", PedalboardRemove),
@@ -2691,6 +3206,7 @@ application = web.Application(
 
             # file listing etc
             (r"/files/list/?", FilesList),
+            (r"/files/upload/?", FilesUpload),
 
             # sfz sound-bank builder
             (r"/sfzbuilder/banks/?", SfzBuilderBanks),
@@ -2721,21 +3237,25 @@ application = web.Application(
             (r"/hello/?", Hello),
 
             (r"/truebypass/(Left|Right)/(true|false)", TrueBypass),
-            (r"/set_buffersize/(128|256)", SetBufferSize),
+            (r"/set_buffersize/(64|128|256)", SetBufferSize),
             (r"/reset_xruns/", ResetXruns),
             (r"/switch_cpu_freq/", SwitchCpuFreq),
             (r"/set_bpm", SetBpm),
             (r"/get_bpm", GetBpm),
+            (r"/cpu_monitor/(0|1)", CpuMonitor),
 
             (r"/save_user_id/", SaveUserId),
 
             (r"/(index.html)?$", TemplateHandler),
-            (r"/([a-z]+\.html)$", TemplateHandler),
+            (r"/([a-z0-9]+\.html)$", TemplateHandler),
             (r"/(allguis|sdk|settings)$", TemplateHandler),
             (r"/load_template/([a-z_]+\.html)$", TemplateLoader),
-            # This route must come before the catch-all below. The islands
-            # need a different cache policy. See IslandStaticFileHandler.
+            # These routes must come before the catch-all below. The islands
+            # and the Tone3000 client load their own files with import() and
+            # no "?v=" query, so they need a cache policy that revalidates.
+            # See IslandStaticFileHandler.
             (r"/js/app/(.*)", IslandStaticFileHandler, {"path": os.path.join(HTML_DIR, "js", "app")}),
+            (r"/js/lib/t3k/(.*)", IslandStaticFileHandler, {"path": os.path.join(HTML_DIR, "js", "lib", "t3k")}),
             (r"/js/templates.js$", BulkTemplateLoader),
 
             (r"/websocket/?$", ServerWebSocket),
@@ -2767,7 +3287,7 @@ def signal_boot_check():
     run_command(["hmi-reset"], None, signal_boot_check_step2)
 
 def signal_boot_check_step2(r):
-    os.sync()
+    os_sync()
     run_command(["reboot"], None, None)
 
 def signal_upgrade_check():
@@ -2819,12 +3339,12 @@ def prepare(isModApp = False):
         get_all_plugins()
         print("Done!")
 
-    if not isModApp:
+    if haveSignal and not isModApp:
         signal(SIGUSR1, signal_recv)
         signal(SIGUSR2, signal_recv)
         set_process_name("mod-ui")
 
-    application.listen(DEVICE_WEBSERVER_PORT, address="0.0.0.0")
+    application.listen(DEVICE_WEBSERVER_PORT, address=("127.0.0.1" if DESKTOP else "0.0.0.0"))
 
     def checkhost():
         if SESSION.host.readsock is None or SESSION.host.writesock is None:

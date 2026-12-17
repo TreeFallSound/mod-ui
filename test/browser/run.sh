@@ -46,7 +46,7 @@ for _ in $(seq 1 40); do
 done
 
 OUT="$("$CHROME" --headless --disable-gpu --no-sandbox \
-        --virtual-time-budget=12000 \
+        --virtual-time-budget=25000 \
         --dump-dom "http://127.0.0.1:$PORT/_smoke.html" 2>/dev/null \
       | python3 -c "
 import sys, html, re

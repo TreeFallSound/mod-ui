@@ -223,7 +223,7 @@ JqueryClass('effectBox', {
             var allplugins = desktop.pluginIndexerData
             var plugins    = []
 
-            var ret = desktop.pluginIndexer.search(term)
+            var ret = desktop.searchPluginIndexer(term)
             for (var i in ret) {
                 var uri = ret[i].ref
                 plugins.push(allplugins[uri])
@@ -475,7 +475,9 @@ JqueryClass('effectBox', {
                 pedalboard_href: desktop.getPedalboardHref(plugin.uri),
                 discussion_href: plugin.gui.discussionURL,
                 documentation_href: (plugin.gui && plugin.gui.documentation)
-                                  ? '/effect/file/documentation?uri=' + uri + '&v=' + ver
+                                  ? (/^https?:\/\//.test(plugin.gui.documentation)
+                                     ? plugin.gui.documentation
+                                     : '/effect/file/documentation?uri=' + uri + '&v=' + ver)
                                   : '',
                 build_env_uppercase: (plugin.buildEnvironment || "LOCAL").toUpperCase(),
                 show_build_env: plugin.buildEnvironment !== "prod",

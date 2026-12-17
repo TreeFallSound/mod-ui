@@ -7,6 +7,7 @@ function Desktop(elements) {
     // The elements below are expected to be all defined in HTML and passed as parameter
     elements = $.extend({
         titleBox: $('<div>'),
+        performanceTitleBox: $('<div>'),
         zoomIn: $('<div>'),
         zoomOut: $('<div>'),
         addMidiButton: $('<div>'),
@@ -41,6 +42,8 @@ function Desktop(elements) {
         fileManagerBoxTrigger: $('<div>'),
         sfzBuilderBox: $('<div>'),
         sfzBuilderBoxTrigger: $('<div>'),
+        performanceBox: $('<div>'),
+        performanceBoxTrigger: $('<div>'),
         pedalboardBox: $('<div>'),
         pedalboardBoxTrigger: $('<div>'),
         bankBox: $('<div>'),
@@ -50,6 +53,7 @@ function Desktop(elements) {
         bankSearchResult: $('<div>'),
         shareButton: $('<div>'),
         shareWindow: $('<div>'),
+        inputBox: $('<div>'),
         presetSaveBox: $('<div>'),
         devicesIcon: $('<div>'),
         devicesWindow: $('<div>'),
@@ -62,16 +66,17 @@ function Desktop(elements) {
         bufferSizeButton: $('<div>'),
         xrunsButton: $('<div>'),
         cpuStatsButton: $('<div>'),
+        cpuButton: $('<div>'),
+        cpuLoadWindow: $('<div>'),
+        cpuLoadList: $('<div>'),
+        cpuLoadSummary: $('<div>'),
     }, elements)
 
     this.installationQueue = new InstallationQueue()
     this.windowManager = new WindowManager()
 
-    this.pluginIndexer = lunr(function () {
-        this.field('data')
-        this.ref('id')
-        this.requireAllTerms = true
-    })
+    // Built on the first search, not here: see buildPluginIndexer below.
+    this.pluginIndexer = null
 
     this.pedalboardIndexer = lunr(function () {
         this.field('data')
@@ -84,28 +89,50 @@ function Desktop(elements) {
     this.previousPedalboardList = null
     this.cvAddressing = false
 
-    this.resetPluginIndexer = function (plugins) {
+    // The index is built on the first search, not when the plugin list arrives. lunr
+    // over ~700 plugins is over a second of main thread, and effects.js calls this as
+    // soon as /effect/list answers, so every first page load paid for it even though
+    // the index is only read from inside an `if (term)` branch. resetPluginIndexer now
+    // parks the data and drops any built index; search builds it once, on demand.
+    this.pluginIndexer = null
+
+    this.buildPluginIndexer = function () {
+        if (self.pluginIndexer !== null) {
+            return
+        }
         self.pluginIndexer = lunr(function () {
             this.field('data')
             this.ref('id')
             this.requireAllTerms = true
         })
 
-        var i, plugin
-        for (i in plugins) {
-            plugin = plugins[i]
+        var plugins = self.pluginIndexerData
+        for (var i in plugins) {
+            var plugin = plugins[i]
             self.pluginIndexer.add({
                 id: plugin.uri,
                 data: [plugin.uri, plugin.name, plugin.brand, plugin.comment, plugin.category.join(" ")].join(" "),
             })
         }
+    }
+
+    this.searchPluginIndexer = function (term) {
+        self.buildPluginIndexer()
+        return self.pluginIndexer.search(term)
+    }
+
+    this.resetPluginIndexer = function (plugins) {
         self.pluginIndexerData = plugins
+        self.pluginIndexer = null
     }
 
     this.pedalboardStatsSuccess = false;
     this.pedalboardStats = {};
     this.resetPedalboardStats = function() {
         this.pedalboardStatsSuccess = false;
+        if (! CLOUD_TERMS_ACCEPTED) {
+            return
+        }
         $.ajax({
             url: SITEURL + '/pedalboards/stats',
             type: 'GET',
@@ -144,7 +171,7 @@ function Desktop(elements) {
                 data: JSON.stringify(addressing),
                 success: function (resp) {
                     if (resp) {
-                        self.pedalboardModified = true
+                        self.setPedalboardAsModified(true)
                         callback(true)
                     } else {
                         new Bug("Couldn't address parameter, not allowed")
@@ -248,6 +275,7 @@ function Desktop(elements) {
     })
 
     this.titleBox = elements.titleBox
+    this.performanceTitleBox  = elements.performanceTitleBox
 
     this.ParameterSet = function (paramchange) {
         $.ajax({
@@ -334,7 +362,7 @@ function Desktop(elements) {
 
             callback(pedals, '')
         }
-        else
+        else if (CLOUD_TERMS_ACCEPTED)
         {
             // NOTE: this part is never called. pedalboard search is always local
             $.ajax({
@@ -369,6 +397,7 @@ function Desktop(elements) {
         $('#plugins-library').css('z-index', -1)
         $('#cloud-plugins-library').css('z-index', -1)
         $('#patchstorage-library').css('z-index', -1)
+        $('#performance').css('z-index', -1)
         $('#pedalboards-library').css('z-index', -1)
         $('#bank-library').css('z-index', -1)
         $('#main-menu').css('z-index', -1)
@@ -472,6 +501,15 @@ function Desktop(elements) {
         })
     }
 
+    this.setPedalboardAsModified = function (modified) {
+        this.pedalboardModified = modified
+        if (modified) {
+            elements.saveButton.addClass('unmodified-changes')
+        } else {
+            elements.saveButton.removeClass('unmodified-changes')
+        }
+    }
+
     elements.devicesIcon.statusTooltip()
     this.ccDeviceManager = new ControlChainDeviceManager({
         devicesIcon: elements.devicesIcon,
@@ -526,6 +564,13 @@ function Desktop(elements) {
         new Notification("info", "Control Chain device firmware update complete!")
     }
 
+    this.cpuLoadPanel = new CpuLoadPanel({
+        window: elements.cpuLoadWindow,
+        list: elements.cpuLoadList,
+        summary: elements.cpuLoadSummary,
+        pedalboard: elements.pedalboard,
+    })
+
     this.transportControls = new TransportControls({
         transportButton: elements.transportButton,
         transportWindow: elements.transportWindow,
@@ -545,7 +590,7 @@ function Desktop(elements) {
               var source = syncMode === "link" ? "Ableton Link" : "MIDI"
               new Notification('info', 'BPM addressing removed, incompatible with ' + source + ' sync mode', 8000)
           }
-          self.pedalboardModified = true
+          self.setPedalboardAsModified(true)
         },
         setSyncMode: function(syncMode, callback) {
           $.ajax({
@@ -588,7 +633,7 @@ function Desktop(elements) {
                             var source = syncMode === "link" ? "Ableton Link" : "MIDI"
                             new Notification('info', 'BPM addressing removed, incompatible with ' + source + ' sync mode', 8000)
                         }
-                        self.pedalboardModified = true
+                        self.setPedalboardAsModified(true)
                         callback(true)
                     } else {
                         new Bug("Couldn't address parameter")
@@ -706,6 +751,7 @@ function Desktop(elements) {
             success: function () {
               if (callback) {
                 callback(true)
+                PREFERENCES[key] = value
               }
             },
             error: function () {
@@ -718,16 +764,35 @@ function Desktop(elements) {
         })
     }
 
-    this.setupApp = function () {
-        self.isApp = true
-        $('#mod-bank').hide()
-        $('#mod-file-manager').hide()
-        $('#mod-settings').hide()
-        $('#pedalboards-library').find('a').hide()
+    this.setupDeviceAuthentication = function () {
+        self.authenticateDevice(function (ok) {
+            if (ok) {
+                console.log("MOD authentication succeeded")
+                self.resetPedalboardStats();
+            } else {
+                console.log("MOD authentication failed")
+                self.upgradeWindow.upgradeWindow('setErrored')
+            }
+        })
+    }
+
+    this.setupMatomo = function() {
+        // Analytics is for the desktop app only; a MOD device never loads the tracker
+        if (USING_MOD_DEVICE) {
+            return
+        }
+        var _mtm = window._mtm = window._mtm || [];
+        _mtm.push({'mtm.startTime': (new Date().getTime()), 'event': 'mtm.Start'});
+        (function() {
+            var d=document, g=d.createElement('script'), s=d.getElementsByTagName('script')[0];
+            g.async=true; g.src='https://cdn.matomo.cloud/modaudio.matomo.cloud/container_DfEOyKDN.js'; s.parentNode.insertBefore(g,s);
+        })();
     }
 
     this.effectBox = self.makeEffectBox(elements.effectBox,
                                         elements.effectBoxTrigger)
+    this.performanceBox = self.makePerformanceBox(elements.performanceBox,
+                                                elements.performanceBoxTrigger)                                        
     this.cloudPluginBox = self.makeCloudPluginBox(elements.cloudPluginBox,
                                                   elements.cloudPluginBoxTrigger)
     this.patchstorageBox = self.makePatchstorageBox(elements.patchstorageBox,
@@ -741,13 +806,14 @@ function Desktop(elements) {
     this.sfzBuilderBox = self.makeSfzBuilderBox(elements.sfzBuilderBox,
                                                 elements.sfzBuilderBoxTrigger)
 
-    this.getPluginsData = function (uris, callback) {
+    this.getPluginsData = function (uris, callback, errorCallback) {
         $.ajax({
             url: '/effect/bulk/',
             type: 'POST',
             contentType: 'application/json',
             data: JSON.stringify(uris),
             success: callback,
+            error: errorCallback,
             cache: false,
             dataType: 'json'
         })
@@ -785,7 +851,7 @@ function Desktop(elements) {
         var installPlugin = function (uri, data) {
             missingCount++
 
-            self.installationQueue.installUsingURI(uri, 'auto', function (resp, bundlename) {
+            self.installationQueue.installUsingURI(uri, function (resp, bundlename) {
                 if (! resp.ok) {
                     error = true
                 }
@@ -822,10 +888,20 @@ function Desktop(elements) {
             }
         }
 
-        this.getPluginsData(uris, installMissing)
+        this.getPluginsData(uris, installMissing, function () {
+            // Without the bulk answer we cannot tell which plugins are installed. Do
+            // not guess (that would install everything); report it and let the user
+            // decide whether to load the board anyway.
+            error = true
+            finalCallback()
+        })
     },
 
     this.loadRemotePedalboard = function (pedalboard_id) {
+        if (! CLOUD_TERMS_ACCEPTED) {
+            return
+        }
+
         self.windowManager.closeWindows(null, true)
 
         if (self.cloudAccessToken == null) {
@@ -843,8 +919,8 @@ function Desktop(elements) {
             url: startsWith(pedalboard_id, 'https://') ? pedalboard_id : (SITEURL + '/pedalboards/' + pedalboard_id),
             contentType: 'application/json',
             success: function (resp) {
-                if (!resp.data.stable && PREFERENCES['show-labs-plugins'] !== "true") {
-                    new Notification('error', 'This pedalboard contains one or more community maintained MOD Labs plugins. To load it, you need to enable MOD Labs plugins in <a href="settings">Settings</a> -> Advanced');
+                if (resp.data.stable === false && PREFERENCES['show-unstable-plugins'] !== "true") {
+                    new Notification('error', 'This pedalboard contains beta plugins. To load it, you need to enable beta plugins in <a href="settings">Settings</a> -> Developer');
                     return;
                 }
                 self.reset(function () {
@@ -859,7 +935,7 @@ function Desktop(elements) {
 
                             transfer.reportFinished = function () {
                                 self.pedalboardEmpty = false
-                                self.pedalboardModified = true
+                                self.setPedalboardAsModified(true)
                             }
 
                             transfer.reportError = function (error) {
@@ -926,6 +1002,7 @@ function Desktop(elements) {
                         self.waitForScreenshot(false, result.bundlepath, function(){})
                         // all set
                         callback(true, result.bundlepath, result.title)
+                        _paq.push(['trackEvent', 'pedalboard', 'pedalboard-save'])
                     } else {
                         callback(false, "Failed to save")
                     }
@@ -945,6 +1022,9 @@ function Desktop(elements) {
             callback(true, "", name)
         }
     })
+
+    this.inputBox = elements.inputBox.inputBox({})
+
 
     elements.addMidiButton.click(function () {
         self.showMidiDeviceList()
@@ -991,7 +1071,6 @@ function Desktop(elements) {
             url: '/snapshot/save',
             method: 'POST',
             success: function () {
-                self.pedalboardModified = true
                 new Notification('info', 'Pedalboard snapshot saved', 2000)
             },
             error: function () {
@@ -1019,7 +1098,6 @@ function Desktop(elements) {
                     }
                     self.pedalboardPresetId = resp.id
                     self.pedalboardPresetName = resp.title
-                    self.pedalboardModified = true
                     self.setTitleBox((self.title || 'Untitled') + " - " + resp.title)
                     new Notification('info', 'Pedalboard snapshot saved', 2000)
                 },
@@ -1086,6 +1164,20 @@ function Desktop(elements) {
                 }
             }
         })
+    })
+    elements.cpuButton.click(function () {
+        self.cpuLoadPanel.toggle()
+    })
+    elements.cpuLoadWindow.find('.js-close').click(function () {
+        self.cpuLoadPanel.close()
+    })
+    elements.cpuLoadWindow.find('.js-reset-peaks').click(function () {
+        self.cpuLoadPanel.reset()
+    })
+    elements.cpuLoadWindow.click(function (e) {
+        if (e.target === this) {
+            self.cpuLoadPanel.close()
+        }
     })
     elements.cpuStatsButton.click(function () {
         $.ajax({
@@ -1196,6 +1288,10 @@ function Desktop(elements) {
                 })
             }
 
+            if (! CLOUD_TERMS_ACCEPTED) {
+                return
+            }
+
             if (self.cloudAccessToken == null) {
                 self.authenticateDevice(function (ok) {
                     if (ok && self.cloudAccessToken != null) {
@@ -1295,6 +1391,7 @@ function Desktop(elements) {
 
     elements.settingsIcon.statusTooltip()
     elements.pedalboardTrigger.statusTooltip()
+    elements.performanceBoxTrigger.statusTooltip()
     elements.pedalboardBoxTrigger.statusTooltip()
     elements.bankBoxTrigger.statusTooltip()
     elements.cloudPluginBoxTrigger.statusTooltip()
@@ -1323,6 +1420,27 @@ function Desktop(elements) {
             self.ccDeviceManager.showUpdateWindow()
         },
     })
+
+    this.onPedalboardLoadComplete = function (callback) {
+      if (callback) {
+        callback()
+      }
+    }
+
+    // this callback is called when the pedalboard is loaded for the first time
+    this.onPedalboardFirstLoadComplete = function (callback) {
+        // The plugin bar does not depend on the board, so the first fit no longer waits for
+        // its list (and 300-odd thumbnails on a device) to load.
+        self.effectBox.effectBox('search', function () {
+            setTimeout(function () {
+                    // if is a touch device, open performance view by default
+                    if (self.isTouchDevice) {
+                        elements.performanceBoxTrigger.click()
+                    }
+            }, 500)
+        })
+        self.onPedalboardLoadComplete(callback)
+    }
 
     var prevent = function (ev) {
         ev.preventDefault()
@@ -1430,6 +1548,59 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
             })
         },
 
+        // .modpreset download of the current plugin settings
+        pluginPresetExport: function (instance, name, callback) {
+            var xhr = new XMLHttpRequest()
+            xhr.open('GET', '/effect/preset/export' + instance + '?name=' + encodeURIComponent(name) + '&_=' + Date.now())
+            xhr.responseType = 'blob'
+            xhr.onload = function () {
+                if (xhr.status != 200) {
+                    var reader = new FileReader()
+                    reader.onload = function () {
+                        callback({ ok: false, error: reader.result || "Export failed" })
+                    }
+                    reader.readAsText(xhr.response)
+                    return
+                }
+                var filename = xhr.getResponseHeader('X-Modpreset-Filename') || 'preset.modpreset'
+                var url = URL.createObjectURL(xhr.response)
+                var a = $('<a style="display:none">').attr('href', url).attr('download', filename).appendTo('body')
+                a[0].click()
+                setTimeout(function () {
+                    a.remove()
+                    URL.revokeObjectURL(url)
+                }, 1000)
+                callback({
+                    ok: true,
+                    filename: filename,
+                    leftOut: parseInt(xhr.getResponseHeader('X-Modpreset-Left-Out') || '0'),
+                })
+            }
+            xhr.onerror = function () {
+                callback({ ok: false, error: "Export failed" })
+            }
+            xhr.send()
+        },
+
+        // .modpreset file (a File from an <input type=file>) installed as a user preset
+        pluginPresetImport: function (instance, file, callback) {
+            $.ajax({
+                url: '/effect/preset/import' + instance,
+                method: 'POST',
+                data: file,
+                processData: false,
+                contentType: 'application/octet-stream',
+                success: function (resp) {
+                    callback(resp)
+                },
+                error: function () {
+                    callback({ ok: false, error: "Import failed" })
+                },
+                cache: false,
+                dataType: 'json'
+            })
+        },
+
         pluginPresetDelete: function (instance, uri, bundlepath, callback) {
             $.ajax({
                 url: '/effect/preset/delete/' + instance,
@@ -1485,13 +1656,13 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
                     self.title = ''
                     self.pedalboardBundle = null
                     self.pedalboardEmpty  = true
-                    self.pedalboardModified = false
                     self.pedalboardPresetId = 0
                     self.pedalboardPresetName = ''
                     self.pedalboardDemoPluginsNotified = false
                     self.setTitleBox('Untitled')
                     self.titleBox.addClass("blend")
                     self.transportControls.resetControlsEnabled()
+                    self.setPedalboardAsModified(false)
 
                     callback(true)
                 },
@@ -1517,7 +1688,7 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
         },
 
         pluginParameterChange: function (port, value) {
-            self.pedalboardModified = true
+            self.setPedalboardAsModified(true)
             ws.send(sprintf("param_set %s %f", port, value))
         },
 
@@ -1526,13 +1697,40 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
         },
 
         pluginPatchSet: function (instance, uri, valuetype, value) {
-            self.pedalboardModified = true
+            self.setPedalboardAsModified(true)
             ws.send(sprintf("patch_set %s %s %s %s", instance, uri, valuetype, value))
         },
 
         pluginMove: function (instance, x, y) {
-            self.pedalboardModified = true
+            self.setPedalboardAsModified(true)
             ws.send(sprintf("plugin_pos %s %f %f", instance, x, y))
+        },
+
+        /*
+         * Set the label of a plugin instance
+         * label: string or null, undefined, empty string to reset to default
+         */
+        pluginLabelSet: function (instance, label) {
+            self.setPedalboardAsModified(true)
+            ws.send(sprintf("plugin_label %s %s", instance, label?.replace(/ /g, '_')))
+        },
+
+        /*
+         * Set if the plugin instance should be displayed on the performance view
+         * visible: true to display, else false
+         */
+        performancePluginVisibilitySet: function (instance, visible) {
+            self.setPedalboardAsModified(true)
+            ws.send(sprintf("performance_plugin_visibility %s %s", instance, (visible ? "1" : "0")))
+        },
+
+        /*
+         * Set if the order of the plugin instance in the performance view
+         * index: order
+         */
+        performancePluginIndexSet: function (instance, index) {
+            self.setPedalboardAsModified(true)
+            ws.send(sprintf("performance_plugin_index %s %d", instance, index))
         },
 
         windowSize: function (width, height) {
@@ -1543,17 +1741,12 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
         },
 
         pedalboardFinishedLoading: function (callback) {
-            if (! self.loadingPeldaboardForFirstTime) {
-                callback()
-                return
+            if (self.loadingPeldaboardForFirstTime) {
+                self.loadingPeldaboardForFirstTime = false
+                self.onPedalboardFirstLoadComplete(callback)
+            } else {
+                self.onPedalboardLoadComplete(callback)
             }
-
-            self.loadingPeldaboardForFirstTime = false
-            self.effectBox.effectBox('search', function () {
-                setTimeout(function () {
-                    callback()
-                }, 500)
-            })
         },
 
         addCVAddressingPluginPort: function (uri, name, callback) {
@@ -1611,7 +1804,7 @@ Desktop.prototype.makePedalboard = function (el, effectBox) {
     // Bind events
     el.bind('modified', function () {
         self.pedalboardEmpty = false
-        self.pedalboardModified = true
+        self.setPedalboardAsModified(true)
     })
     /*
     el.bind('dragStart', function () {
@@ -1637,6 +1830,12 @@ Desktop.prototype.makePedalboardBox = function (el, trigger) {
         list: self.pedalboardListFunction,
         search: self.pedalboardSearchFunction,
         saveConfigValue: self.saveConfigValue,
+        exportFile: function (pedalboard) {
+            self.exportPedalboardFile(pedalboard)
+        },
+        importFile: function (file, callback) {
+            self.importPedalboardFile(file, callback)
+        },
         remove: function (pedalboard, callback) {
             if (!confirm(sprintf('The pedalboard "%s" will be permanently removed! Confirm?', pedalboard.title)))
                 return
@@ -1686,6 +1885,16 @@ Desktop.prototype.makePedalboardBox = function (el, trigger) {
     })
 }
 
+Desktop.prototype.makePerformanceBox = function (el, trigger) {
+    return el.performanceBox({
+        trigger: trigger,
+        windowManager: this.windowManager,
+        pedalboard: this.pedalboard,
+        pedalPresets: this.pedalPresets,
+        saveConfigValue: self.saveConfigValue,
+    })
+}
+
 Desktop.prototype.makeEffectBox = function (el, trigger) {
     var self = this
     return el.effectBox({
@@ -1724,13 +1933,13 @@ Desktop.prototype.makeCloudPluginBox = function (el, trigger) {
                 dataType: 'json'
             })
         },
-        upgradePluginURI: function (uri, usingLabs, callback) {
+        upgradePluginURI: function (uri, callback) {
             self.previousPedalboardList = null
-            self.installationQueue.installUsingURI(uri, usingLabs, callback)
+            self.installationQueue.installUsingURI(uri, callback)
         },
-        installPluginURI: function (uri, usingLabs, callback) {
+        installPluginURI: function (uri, callback) {
             self.previousPedalboardList = null
-            self.installationQueue.installUsingURI(uri, usingLabs, callback)
+            self.installationQueue.installUsingURI(uri, callback)
         }
     })
 }
@@ -1926,6 +2135,122 @@ Desktop.prototype.setRecordingState = function (recording, filename, elapsedOrDu
     }
 }
 
+// .modpedalboard download of a saved pedalboard (Developer Mode, always on MOD Desktop)
+Desktop.prototype.exportPedalboardFile = function (pedalboard) {
+    if (pedalboard.bundle == this.pedalboardBundle && this.pedalboardModified) {
+        new Notification('warn', 'This pedalboard has unsaved changes: the export holds the last saved version', 5000)
+    }
+
+    var xhr = new XMLHttpRequest()
+    xhr.open('GET', '/pedalboard/file/export/?bundlepath=' + encodeURIComponent(pedalboard.bundle) + '&_=' + Date.now())
+    xhr.responseType = 'blob'
+    xhr.onload = function () {
+        if (xhr.status != 200) {
+            var reader = new FileReader()
+            reader.onload = function () {
+                new Notification('error', 'Export failed: ' + $('<div>').text(reader.result || "unknown error").html(), 6000)
+            }
+            reader.readAsText(xhr.response)
+            return
+        }
+        var filename = xhr.getResponseHeader('X-Modpedalboard-Filename') || ('pedalboard' + PEDALBOARD_FILE_EXTENSION)
+        var files = parseInt(xhr.getResponseHeader('X-Modpedalboard-Files') || '0')
+        var url = URL.createObjectURL(xhr.response)
+        var a = $('<a style="display:none">').attr('href', url).attr('download', filename).appendTo('body')
+        a[0].click()
+        setTimeout(function () {
+            a.remove()
+            URL.revokeObjectURL(url)
+        }, 1000)
+        var msg = 'Pedalboard exported as ' + $('<div>').text(filename).html()
+        if (files > 0) {
+            msg += '<br/>The ' + files + ' user file' + (files == 1 ? '' : 's') + ' it uses (NAM models, IRs, ...) are not included.'
+        }
+        new Notification('info', msg, 6000)
+    }
+    xhr.onerror = function () {
+        new Notification('error', 'Export failed: communication failure', 6000)
+    }
+    xhr.send()
+}
+
+// .modpedalboard file loaded as an unsaved pedalboard: check, install missing plugins (devices), load
+Desktop.prototype.importPedalboardFile = function (file, closeWindow) {
+    var self = this
+
+    $.ajax({
+        url: '/pedalboard/file/import/',
+        method: 'POST',
+        data: file,
+        processData: false,
+        contentType: 'application/octet-stream',
+        cache: false,
+        dataType: 'json',
+        success: function (resp) {
+            if (! resp.ok) {
+                new Notification('error', 'Import failed: ' + $('<div>').text(resp.error).html(), 6000)
+                return
+            }
+
+            var notes = []
+            if (resp.missingFiles.length > 0) {
+                notes.push(resp.missingFiles.length + ' user file' + (resp.missingFiles.length == 1 ? ' is' : 's are')
+                           + ' missing on this unit: ' + $('<div>').text(resp.missingFiles.slice(0, 5).join(', ')).html()
+                           + (resp.missingFiles.length > 5 ? ', ...' : ''))
+            }
+            if (self.isApp && resp.missingPlugins.length > 0) {
+                notes.push(resp.missingPlugins.length + ' plugin' + (resp.missingPlugins.length == 1 ? ' is' : 's are')
+                           + ' not available on MOD Desktop and will be left out')
+            }
+
+            closeWindow()
+
+            self.reset(function () {
+                var load = function (ok) {
+                    if (! ok) {
+                        self.pedalboard.data('wait').stop()
+                        return
+                    }
+                    $.ajax({
+                        url: '/pedalboard/file/load/',
+                        method: 'POST',
+                        data: { token: resp.token },
+                        cache: false,
+                        dataType: 'json',
+                        success: function (lresp) {
+                            if (! lresp.ok) {
+                                self.pedalboard.data('wait').stop()
+                                new Notification('error', 'Import failed: ' + $('<div>').text(lresp.error).html(), 6000)
+                                return
+                            }
+                            self.pedalboardEmpty = false
+                            self.setPedalboardAsModified(true)
+                            var msg = 'Imported "' + $('<div>').text(resp.title).html() + '": save it to add it to your pedalboards'
+                            if (notes.length > 0) {
+                                msg += '<br/>' + notes.join('<br/>')
+                            }
+                            new Notification(notes.length > 0 ? 'warn' : 'info', msg, 8000)
+                        },
+                        error: function () {
+                            self.pedalboard.data('wait').stop()
+                            new Bug("Couldn't load the imported pedalboard")
+                        },
+                    })
+                }
+
+                if (self.isApp || resp.missingPlugins.length == 0) {
+                    load(true)
+                } else {
+                    self.installMissingPlugins(resp.plugins, load)
+                }
+            })
+        },
+        error: function () {
+            new Notification('error', 'Import failed: communication failure', 6000)
+        },
+    })
+}
+
 Desktop.prototype.loadPedalboard = function (bundlepath, callback) {
     var self = this
 
@@ -1951,12 +2276,13 @@ Desktop.prototype.loadPedalboard = function (bundlepath, callback) {
                 self.title = resp.name
                 self.pedalboardBundle = bundlepath
                 self.pedalboardEmpty = false
-                self.pedalboardModified = false
                 self.pedalboardDemoPluginsNotified = false
+                self.setPedalboardAsModified(false)
                 self.setTitleBox(resp.name);
                 self.titleBox.removeClass("blend");
 
                 callback(true)
+                _paq.push(['trackEvent', 'pedalboard', 'pedalboard-load']);
             },
             error: function () {
                 new Bug("Couldn't load pedalboard")
@@ -1990,7 +2316,7 @@ Desktop.prototype.saveCurrentPedalboard = function (asNew, callback) {
             self.title = title
             self.pedalboardBundle = errorOrPath
             self.pedalboardEmpty = false
-            self.pedalboardModified = false
+            self.setPedalboardAsModified(false)
             self.setTitleBox(title + " - " + self.pedalboardPresetName)
 
             if (self.previousPedalboardList != null) {
@@ -2023,9 +2349,151 @@ Desktop.prototype.openPresetSaveWindow = function (windowTitle, name, callback) 
 
 Desktop.prototype.setTitleBox = function (text) {
     this.titleBox.text(text)
+    this.performanceTitleBox.text(text)
     var base = BLOKAS_ENABLED === 'true' ? 'pi-Stomp' : 'MOD'
     document.title = (text && text !== 'Untitled') ? base + ': ' + text : base
 }
+
+/*
+ * Ask user for a text input
+ * windowTitle: title of the window
+ * value: default value
+ * callback: function(newValue) called when user clicks ok
+ * okLabel: label of the ok button (default: 'Ok')
+ */
+Desktop.prototype.openInputBoxWindow = function (windowTitle, value, callback, okLabel, validateCallback) {
+    this.inputBox.inputBox('show', windowTitle, value, callback, okLabel, validateCallback)
+}
+
+JqueryClass('inputBox', {
+    init: function (options) {
+        var self = $(this)
+
+        options = $.extend({
+          
+        }, options)
+
+        self.data(options)
+        self.data('disabled', false)
+
+        var done = function () {
+            // call the user callback
+            self.inputBox('_onResult', false)
+            return false
+        }
+
+        self.find('.js-done').click(done).prop('disabled',true)
+        self.find('.js-cancel').click(function () {
+            if (self.data('disabled')) {
+                return false
+            }
+            self.inputBox('_onResult', true)
+            self.hide()
+            return false
+        })
+
+        self.find('input').keyup(function () {
+            var value = self.find('input').val()
+            const isValid = self.inputBox('_validate', value)
+
+            self.find('.js-done').prop('disabled', isValid ? false : true);
+        })
+
+        self.keydown(function (e) {
+            if (self.data('disabled')) {
+                return false
+            }
+            if (e.keyCode == 13) {
+                return done()
+            }
+            if (e.keyCode == 27) {
+                self.inputBox('_onResult', true)
+                self.hide()
+                return false
+            }
+        })
+
+        return self
+    },
+
+
+    /*
+     * Show the input box
+     * windowTitle: title of the window
+     * value: default value
+     * callback: function(newValue) called when user clicks ok
+     * okLabel: label of the ok button (default: 'Ok')
+     * isValidCallback: optional function(newValue) called when user changes the text, should return true if the value is valid
+     */
+    show: function (windowTitle, value, callback, okLabel, isValidCallback) {
+        var self = $(this)
+
+        if (!okLabel) {
+            okLabel = 'Save'
+        }
+        var saveButton = self.find('.js-done')
+        saveButton.text(okLabel)
+        self.find('input').val(value)
+        self.data('callback', callback)
+        self.data('isValidCallback', isValidCallback)
+        if (windowTitle) {
+            self.find('h1').text(windowTitle)
+        }
+        self.show()
+        self.focus()
+        const input = self.find('input')
+        
+        input.focus(function() { $(this).select(); } )
+        input.focus()
+    },
+
+    _validate: function (value) {
+        var self = $(this)
+        const isValidCallback = self.data('isValidCallback')
+        let isValid = true
+
+        if (isValidCallback) {
+            isValid = isValidCallback(value)
+        } else {
+            // default validation: non empty
+            isValid = value && value.length > 0
+        }
+
+        return isValid
+    },
+    
+    _onResult: function (cancelled) {
+        var self  = $(this)
+        var newValue = self.find('input').val()
+
+        if (!cancelled) {
+            if (!self.inputBox('_validate', newValue)) {
+                new Bug("Input not valid")
+                return
+            }
+        }
+        
+        self.data('disabled', true)
+        self.find('.js-cancel').prop('disabled', true)
+        self.find('.js-done').prop('disabled', true)
+        let returnValue = undefined
+        
+        try {
+            returnValue = self.data('callback')(newValue, cancelled)
+        } catch (e) {
+            console.warn('Input box callback failed:', e)
+        }
+
+        if (returnValue !== false) {
+            self.hide()
+        }
+        self.data('disabled', false)
+        self.find('.js-cancel').prop('disabled', false)
+        self.find('.js-done').prop('disabled', false)
+
+        return
+    }
+})
 
 JqueryClass('saveBox', {
     init: function (options) {
@@ -2209,72 +2677,98 @@ JqueryClass('statusTooltip', {
     }
 })
 
-function enable_dev_mode(skipSaveConfig) {
-    // install/update all plugins
-    $('#cloud_install_all').show()
-    $('#cloud_update_all').show()
+// Tools for developers and beta testers, each switched on its own in Settings > User Interface.
+// A tool never set on its own follows the old "dev-mode" switch, so units that had Developer Mode on keep everything.
+// Install All and Update All were one switch ("ui-store-all") before they got one each; that value is their default.
+var UI_TOOLS = ['ui-xruns', 'ui-buffersize', 'ui-cpu-stats', 'ui-ping-times', 'ui-store-install-all', 'ui-store-update-all', 'ui-share']
+var UI_TOOL_FALLBACK = {
+    'ui-store-install-all': 'ui-store-all',
+    'ui-store-update-all': 'ui-store-all',
+}
+
+function ui_tool_value(key) {
+    var value = PREFERENCES[key]
+    if (value !== "on" && value !== "off" && UI_TOOL_FALLBACK[key]) {
+        value = PREFERENCES[UI_TOOL_FALLBACK[key]]
+    }
+    if (value !== "on" && value !== "off") {
+        value = PREFERENCES['dev-mode']
+    }
+    return value
+}
+
+function ui_tool_enabled(key) {
+    return ui_tool_value(key) == "on"
+}
+
+function apply_ui_tools() {
+    var toggle = function (selector, enabled) {
+        if (enabled) {
+            $(selector).show()
+        } else {
+            $(selector).hide()
+        }
+    }
+
+    // install all / update all plugins, one switch each
+    toggle('#cloud_install_all', ui_tool_enabled('ui-store-install-all'))
+    toggle('#cloud_update_all', ui_tool_enabled('ui-store-update-all'))
 
     // network and controller ping times
-    $('#mod-status').show().statusTooltip('updatePosition')
+    toggle('#mod-status', ui_tool_enabled('ui-ping-times'))
 
-    // adjust position
+    // xrun counter
+    toggle('#mod-xruns', ui_tool_enabled('ui-xruns'))
+
+    // buffer size button
+    toggle('#mod-buffersize', ui_tool_enabled('ui-buffersize'))
+
+    // CPU speed and temperature, not available on the Duo
+    toggle('#mod-cpu-stats', ui_tool_enabled('ui-cpu-stats') && PLATFORM != "duo")
+
+    // preset and pedalboard Export / Import buttons (MOD Desktop always shows them)
+    if (ui_tool_enabled('ui-share') || USING_MOD_DESKTOP) {
+        $('body').addClass('preset-share pedalboard-share')
+    } else {
+        $('body').removeClass('preset-share pedalboard-share')
+    }
+
+    // the status bar items moved: adjust the tooltips and the transport window
+    if (ui_tool_enabled('ui-ping-times')) {
+        $('#mod-status').statusTooltip('updatePosition')
+    }
     $('#mod-devices').statusTooltip('updatePosition')
     $('#mod-settings').statusTooltip('updatePosition')
 
-    // xrun counter
-    $('#mod-xruns').show()
-
-    // buffer size button
-    $('#mod-buffersize').show()
-
-    // CPU speed and temperature, not available on the Duo
-    if (PLATFORM != "duo") {
-        $('#mod-cpu-stats').show()
-    }
-
-    // transport parameters
-    $('#mod-transport-window').css({
-        right: '592px'
+    // the transport window opens above its icon; the items on its right push the icon to the left
+    var transportRight = 310
+    $('#mod-status, #mod-cpu-stats, #mod-xruns, #mod-buffersize').each(function () {
+        if ($(this).is(':visible')) {
+            transportRight += $(this).outerWidth(true)
+        }
     })
+    $('#mod-transport-window').css({
+        right: transportRight + 'px'
+    })
+}
 
-    if (!skipSaveConfig) {
-        // save settings
-        desktop.saveConfigValue("dev-mode", "on")
+// Console helpers, kept from the old Developer Mode: switch every tool on or off at once.
+function set_all_ui_tools(value) {
+    for (var i in UI_TOOLS) {
+        PREFERENCES[UI_TOOLS[i]] = value
+        desktop.saveConfigValue(UI_TOOLS[i], value)
     }
+    PREFERENCES['dev-mode'] = value
+    desktop.saveConfigValue("dev-mode", value)
+    apply_ui_tools()
+}
 
-    // echo to you
+function enable_dev_mode() {
+    set_all_ui_tools("on")
     return "Dev mode enabled!"
 }
 
 function disable_dev_mode() {
-    // install/update all plugins
-    $('#cloud_install_all').hide()
-    $('#cloud_update_all').hide()
-
-    // network and controller ping times
-    $('#mod-status').hide()
-
-    // adjust position
-    $('#mod-devices').statusTooltip('updatePosition')
-    $('#mod-settings').statusTooltip('updatePosition')
-
-    // xrun counter
-    $('#mod-xruns').hide()
-
-    // buffer size button
-    $('#mod-buffersize').hide()
-
-    // CPU speed and temperature
-    $('#mod-cpu-stats').hide()
-
-    // transport parameters
-    $('#mod-transport-window').css({
-        right: '310px'
-    })
-
-    // save settings
-    desktop.saveConfigValue("dev-mode", "off")
-
-    // echo to you
+    set_all_ui_tools("off")
     return "Dev mode disabled!"
 }

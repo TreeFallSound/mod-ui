@@ -1,19 +1,5 @@
-/*
- * MOD-UI utilities
- * Copyright (C) 2015-2023 Filipe Coelho <falktx@falktx.com>
- *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License as
- * published by the Free Software Foundation; either version 2 of
- * the License, or any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * For a full copy of the GNU General Public License see the COPYING file.
- */
+// SPDX-FileCopyrightText: 2012-2025 MOD Audio UG
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "utils.h"
 #include "patchstorage.h"
@@ -25,15 +11,16 @@
 
 #include <lilv/lilv.h>
 
-#include "lv2/lv2plug.in/ns/lv2core/lv2.h"
-#include "lv2/lv2plug.in/ns/ext/atom/atom.h"
-#include "lv2/lv2plug.in/ns/ext/midi/midi.h"
-#include "lv2/lv2plug.in/ns/ext/morph/morph.h"
-#include "lv2/lv2plug.in/ns/ext/patch/patch.h"
-#include "lv2/lv2plug.in/ns/ext/port-props/port-props.h"
-#include "lv2/lv2plug.in/ns/ext/presets/presets.h"
-#include "lv2/lv2plug.in/ns/ext/state/state.h"
-#include "lv2/lv2plug.in/ns/extensions/units/units.h"
+#include <lv2/core/lv2.h>
+#include <lv2/atom/atom.h>
+#include <lv2/midi/midi.h>
+#include <lv2/morph/morph.h>
+#include <lv2/patch/patch.h>
+#include <lv2/port-groups/port-groups.h>
+#include <lv2/port-props/port-props.h>
+#include <lv2/presets/presets.h>
+#include <lv2/state/state.h>
+#include <lv2/units/units.h>
 
 // do not enable external-ui support in embed targets
 #if !(defined(_MOD_DEVICE_DUO) || defined(_MOD_DEVICE_DUOX) || defined(_MOD_DEVICE_DWARF))
@@ -41,7 +28,7 @@
 #endif
 
 #ifdef WITH_EXTERNAL_UI_SUPPORT
-#include <lv2/lv2plug.in/ns/extensions/ui/ui.h>
+#include <lv2/ui/ui.h>
 #endif
 
 #include "sha1/sha1.h"
@@ -59,7 +46,42 @@
 # include <sched.h>
 #endif
 
-#define OS_SEP '/'
+#ifdef _WIN32
+# include <io.h>
+# include <shlobj.h>
+# include <windows.h>
+
+typedef unsigned int uint;
+
+static char* realpath(const char* const name, char* const resolved)
+{
+    if (name == nullptr)
+        return nullptr;
+
+    if (_access(name, 4) != 0)
+        return nullptr;
+
+    char* retname = nullptr;
+
+    if ((retname = resolved) == nullptr)
+        retname = static_cast<char*>(malloc(PATH_MAX + 2));
+
+    if (retname == nullptr)
+        return nullptr;
+
+    return _fullpath(retname, name, PATH_MAX);
+}
+#else
+# include <pwd.h>
+# include <sys/types.h>
+# include <unistd.h>
+#endif
+
+#ifdef _WIN32
+# define OS_SEP '\\'
+#else
+# define OS_SEP '/'
+#endif
 
 #define MOD_LICENSE__interface "http://moddevices.com/ns/ext/license#interface"
 
@@ -85,8 +107,23 @@ LilvNode* lilv_new_file_uri2(LilvWorld* world, const char*, const char* path)
     return ret;
 }
 #define lilv_free(x) free(x)
-#define lilv_file_uri_parse(x,y) lilv_file_uri_parse2(x,y)
 #define lilv_new_file_uri(x,y,z) lilv_new_file_uri2(x,y,z)
+#else
+char* lilv_file_uri_parse2(const char* uri, char** hostname)
+{
+    if (char* const parsed = lilv_file_uri_parse(uri, hostname))
+    {
+       #ifdef _WIN32
+        char* convertslashes = parsed;
+        do {
+            if (*convertslashes == '/')
+                *convertslashes = '\\';
+        } while (*(++convertslashes) != '\0');
+       #endif
+        return parsed;
+    }
+    return nullptr;
+}
 #endif
 
 #ifndef LV2_CORE__Parameter
@@ -125,11 +162,33 @@ static const size_t FACTORY_PEDALBOARDS_DIRlen = (FACTORY_PEDALBOARDS_DIR != NUL
                                                : 0;
 
 // some other cached values
-static const char* const HOME = getenv("HOME");
+static const char* getHOME()
+{
+#ifdef _WIN32
+    WCHAR wpath[MAX_PATH + 256];
+
+    if (SHGetSpecialFolderPathW(nullptr, wpath, CSIDL_MYDOCUMENTS, FALSE))
+    {
+        static CHAR apath[MAX_PATH + 256];
+
+        if (WideCharToMultiByte(CP_UTF8, 0, wpath, -1, apath, MAX_PATH + 256, nullptr, nullptr))
+            return apath;
+    }
+#else
+    if (const char* const home = getenv("HOME"))
+        return home;
+    if (struct passwd* const pwd = getpwuid(getuid()))
+        return pwd->pw_dir;
+#endif
+    return "";
+}
+
+static const char* const HOME = getHOME();
 static size_t HOMElen = strlen(HOME);
 
 // configuration
 static const bool kAllowRegularCV = getenv("MOD_UI_ALLOW_REGULAR_CV") != nullptr;
+static const bool kOnlyShowPluginsWithMODGUI = getenv("MOD_UI_ONLY_SHOW_PLUGINS_WITH_MODGUI") != nullptr;
 
 #define PluginInfo_Init {                            \
     false,                                           \
@@ -152,6 +211,7 @@ static const bool kAllowRegularCV = getenv("MOD_UI_ALLOW_REGULAR_CV") != nullptr
         { nullptr, nullptr },                        \
         { nullptr, nullptr }                         \
     },                                               \
+    nullptr,                                         \
     nullptr,                                         \
     nullptr,                                         \
     { nullptr }                                      \
@@ -186,7 +246,7 @@ inline bool contains(const std::unordered_map<std::string, T>& map, const std::s
     return map.find(value) != map.end();
 }
 
-inline bool ends_with(const std::string& value, const std::string ending)
+inline bool ends_with(const std::string& value, const std::string& ending)
 {
     if (ending.size() > value.size())
         return false;
@@ -211,7 +271,7 @@ inline std::string sha1(const char* const cstring)
 
     uint8_t* const hashenc = sha1_result(&s);
     for (int i=0; i<HASH_LENGTH; i++) {
-        sprintf(hashdec+(i*2), "%02x", hashenc[i]);
+        snprintf(hashdec+(i*2), 3, "%02x", hashenc[i]);
     }
     hashdec[HASH_LENGTH*2] = '\0';
 
@@ -239,10 +299,12 @@ inline void fill_iotype(PInfo* const info,
 
 // --------------------------------------------------------------------------------------------------------
 
-#define LILV_NS_INGEN    "http://drobilla.net/ns/ingen#"
-#define LILV_NS_MOD      "http://moddevices.com/ns/mod#"
-#define LILV_NS_MODGUI   "http://moddevices.com/ns/modgui#"
-#define LILV_NS_MODPEDAL "http://moddevices.com/ns/modpedal#"
+#define LILV_NS_INGEN           "http://drobilla.net/ns/ingen#"
+#define LILV_NS_MOD             "http://moddevices.com/ns/mod#"
+#define LILV_NS_MODGUI          "http://moddevices.com/ns/modgui#"
+#define LILV_NS_MODPEDAL        "http://moddevices.com/ns/modpedal#"
+#define LILV_NS_MODPERFORMANCE  "http://moddevices.com/ns/modperformance#"
+#define LV2_NS_PORT_GROUPS      "http://lv2plug.in/ns/ext/port-groups#"
 
 #define MOD__CVPort LILV_NS_MOD "CVPort"
 
@@ -302,6 +364,7 @@ struct NamespaceDefinitions {
     LilvNode* atom_bufferType;
     LilvNode* atom_Sequence;
     LilvNode* midi_MidiEvent;
+    LilvNode* pgroups_group;
     LilvNode* pprops_rangeSteps;
     LilvNode* patch_readable;
     LilvNode* patch_writable;
@@ -395,6 +458,7 @@ struct NamespaceDefinitions {
         atom_bufferType          = lilv_new_uri(w, LV2_ATOM__bufferType);
         atom_Sequence            = lilv_new_uri(w, LV2_ATOM__Sequence);
         midi_MidiEvent           = lilv_new_uri(w, LV2_MIDI__MidiEvent);
+        pgroups_group            = lilv_new_uri(w, LV2_PORT_GROUPS__group);
         pprops_rangeSteps        = lilv_new_uri(w, LV2_PORT_PROPS__rangeSteps);
         patch_readable           = lilv_new_uri(w, LV2_PATCH__readable);
         patch_writable           = lilv_new_uri(w, LV2_PATCH__writable);
@@ -466,6 +530,7 @@ struct NamespaceDefinitions {
         lilv_node_free(atom_bufferType);
         lilv_node_free(atom_Sequence);
         lilv_node_free(midi_MidiEvent);
+        lilv_node_free(pgroups_group);
         lilv_node_free(pprops_rangeSteps);
         lilv_node_free(patch_readable);
         lilv_node_free(patch_writable);
@@ -661,7 +726,7 @@ static const char* _get_safe_bundlepath(const char* const bundle, size_t& bundle
 // proper lilv_file_uri_parse function that returns absolute paths
 static char* lilv_file_abspath(const char* const path)
 {
-    if (char* const lilvpath = lilv_file_uri_parse(path, nullptr))
+    if (char* const lilvpath = lilv_file_uri_parse2(path, nullptr))
     {
         char* const ret = realpath(lilvpath, nullptr);
         lilv_free(lilvpath);
@@ -689,7 +754,7 @@ static void _fill_bundles_for_plugin(std::list<std::string>& bundles, const Lilv
             if (! lilv_node_is_uri(bundlenode))
                 continue;
 
-            lilvparsed = lilv_file_uri_parse(lilv_node_as_uri(bundlenode), nullptr);
+            lilvparsed = lilv_file_uri_parse2(lilv_node_as_uri(bundlenode), nullptr);
             if (lilvparsed == nullptr)
                 continue;
 
@@ -724,7 +789,7 @@ static void _fill_bundles_for_plugin(std::list<std::string>& bundles, const Lilv
             if (! lilv_node_is_uri(presetnode))
                 continue;
 
-            lilvparsed = lilv_file_uri_parse(lilv_node_as_uri(presetnode), nullptr);
+            lilvparsed = lilv_file_uri_parse2(lilv_node_as_uri(presetnode), nullptr);
             if (lilvparsed == nullptr)
                 continue;
 
@@ -1146,7 +1211,7 @@ static void _place_preset_info(LilvWorld* const w,
             // check if URI is a local file, to see if it's a user preset
             if (strncmp(preseturi, "file://", 7) == 0)
             {
-                if (char* const lilvparsed = lilv_file_uri_parse(preseturi, nullptr))
+                if (char* const lilvparsed = lilv_file_uri_parse2(preseturi, nullptr))
                 {
                     if (const char* bundlepath = dirname(lilvparsed))
                     {
@@ -1373,14 +1438,19 @@ static const char* _get_lv2_pedalboards_path()
         else
             path = "~/.pedalboards";
 
+       #ifdef _WIN32
+        path += ";";
+       #else
+        path += ":";
+       #endif
+
         if (FACTORY_PEDALBOARDS_DIR != nullptr)
         {
-            path += ":";
             path += FACTORY_PEDALBOARDS_DIR;
         }
         else
         {
-            path += ":/usr/share/mod/pedalboards";
+            path += "/usr/share/mod/pedalboards";
         }
     }
 
@@ -1913,7 +1983,7 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
     memset(&info, 0, sizeof(PluginInfo));
 
     const char* const bundleuri = lilv_node_as_uri(lilv_plugin_get_bundle_uri(p));
-    const char* const bundle    = lilv_file_uri_parse(bundleuri, nullptr);
+    const char* const bundle    = lilv_file_uri_parse2(bundleuri, nullptr);
 
     const size_t bundleurilen = strlen(bundleuri);
 
@@ -2378,7 +2448,10 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
         // discussionURL, optional
         if (LilvNode* const modgui_discussionURL = lilv_world_get(w, modguigui, ns.modgui_discussionURL, nullptr))
         {
-            info.gui.discussionURL = strdup(lilv_node_as_uri(modgui_discussionURL));
+            // accept both <https://...> and "https://..."
+            if (const char* const url = lilv_node_as_string(modgui_discussionURL))
+                if (url[0] != '\0')
+                    info.gui.discussionURL = strdup(url);
             lilv_node_free(modgui_discussionURL);
         }
         if (info.gui.discussionURL == nullptr)
@@ -2387,7 +2460,14 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
         // documentation, optional
         if (LilvNode* const modgui_documentation = lilv_world_get(w, modguigui, ns.modgui_documentation, nullptr))
         {
-            info.gui.documentation = lilv_file_abspath(lilv_node_as_string(modgui_documentation));
+            if (const char* const doc = lilv_node_as_string(modgui_documentation))
+            {
+                // online documentation is kept as-is, anything else is a file inside the bundle
+                if (strncmp(doc, "http://", 7) == 0 || strncmp(doc, "https://", 8) == 0)
+                    info.gui.documentation = strdup(doc);
+                else
+                    info.gui.documentation = lilv_file_abspath(doc);
+            }
             lilv_node_free(modgui_documentation);
         }
         if (info.gui.documentation == nullptr)
@@ -2546,6 +2626,8 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
 
     // --------------------------------------------------------------------------------------------------------
     // ports
+
+    std::unordered_map<std::string, PluginPortGroup> portGroups;
 
     if (const uint32_t count = lilv_plugin_get_num_ports(p))
     {
@@ -2794,6 +2876,54 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
             }
 
             // ----------------------------------------------------------------------------------------------------
+            // group
+
+            if (LilvNodes* const nodes = lilv_port_get_value(p, port, ns.pgroups_group))
+            {
+                LilvNode* const group = lilv_nodes_get_first(nodes);
+                portinfo.group = strdup(lilv_node_as_string(group));
+
+                if (! contains(portGroups, portinfo.group))
+                {
+                    PluginPortGroup& portGroup = portGroups[portinfo.group] = {
+                        true,
+                        portinfo.group,
+                        nc,
+                        nc,
+                        0
+                    };
+
+                    if (LilvNode* const group_symbol = lilv_world_get(w, group, ns.lv2core_symbol, nullptr))
+                    {
+                        if (const char* const symbolstr = lilv_node_as_string(group_symbol))
+                            portGroup.symbol = strdup(symbolstr);
+
+                        lilv_node_free(group_symbol);
+                    }
+
+                    if (LilvNode* const group_name = lilv_world_get(w, group, ns.lv2core_name, nullptr))
+                    {
+                        if (const char* const namestr = lilv_node_as_string(group_name))
+                            portGroup.name = strdup(namestr);
+
+                        lilv_node_free(group_name);
+                    }
+
+                    if (LilvNode* const node = lilv_world_get(w, group, ns.lv2core_index, nullptr))
+                    {
+                        portGroup.index = lilv_node_as_int(node);
+                        lilv_node_free(node);
+                    }
+                }
+
+                lilv_nodes_free(nodes);
+            }
+            else
+            {
+                portinfo.group = nc;
+            }
+
+            // ----------------------------------------------------------------------------------------------------
             // range steps
 
             if (LilvNodes* const nodes = lilv_port_get_value(p, port, ns.mod_rangeSteps))
@@ -3009,6 +3139,35 @@ const PluginInfo& _get_plugin_info(LilvWorld* const w,
     else
     {
         info.iotype = kPluginIONull;
+    }
+
+    // --------------------------------------------------------------------------------------------------------
+    // port groups
+
+    if (size_t count = portGroups.size())
+    {
+        PluginPortGroup* const groups = new PluginPortGroup[count + 1];
+
+        size_t index = 0;
+        for (const auto& kv : portGroups)
+        {
+            groups[index++] = kv.second;
+        }
+        memset(&groups[count], 0, sizeof(PluginPortGroup));
+
+        // Sort the final array directly in-place
+        std::sort(groups, groups + count, [](const PluginPortGroup& a, const PluginPortGroup& b) {
+            if (a.index != b.index)
+                return a.index < b.index;
+
+            int cmpName = strcmp(a.name, b.name);
+            if (cmpName != 0)
+                return cmpName < 0;
+
+            return strcmp(a.symbol, b.symbol) < 0;
+        });
+
+        info.portGroups = groups;
     }
 
     // --------------------------------------------------------------------------------------------------------
@@ -3359,6 +3518,8 @@ static void _clear_port_info(PluginPort& portinfo)
         free((void*)portinfo.comment);
     if (portinfo.designation != nc)
         free((void*)portinfo.designation);
+    if (portinfo.group != nc)
+        free((void*)portinfo.group);
     if (portinfo.shortName != nc)
         free((void*)portinfo.shortName);
 
@@ -3387,6 +3548,15 @@ static void _clear_port_info(PluginPort& portinfo)
     }
 
     memset(&portinfo, 0, sizeof(PluginPort));
+}
+
+static void _clear_port_group_info(const PluginPortGroup& portGroup)
+{
+    // NOTE portGroup.uri points to port.group
+    if (portGroup.symbol != nc)
+        free((void*)portGroup.symbol);
+    if (portGroup.name != nc)
+        free((void*)portGroup.name);
 }
 
 static void _clear_parameter_info(const PluginParameter& parameter)
@@ -3558,6 +3728,13 @@ static void _clear_plugin_info(PluginInfo& info)
         delete[] info.ports.midi.output;
     }
 
+    if (info.portGroups != nullptr)
+    {
+        for (int i=0; info.portGroups[i].valid; ++i)
+            _clear_port_group_info(info.portGroups[i]);
+        delete[] info.portGroups;
+    }
+
     if (info.parameters != nullptr)
     {
         for (int i=0; info.parameters[i].valid; ++i)
@@ -3605,6 +3782,9 @@ static void _clear_pedalboard_info(PedalboardInfo& info)
 
             free((void*)p.instance);
             free((void*)p.uri);
+
+            if (p.label != nc)
+                free((void*)p.label);
 
             if (p.preset != nc)
                 free((void*)p.preset);
@@ -4050,7 +4230,7 @@ const char* const* remove_bundle_from_lilv_world(const char* const bundle, const
             char* bundleparsed;
             char* tmp;
 
-            tmp = lilv_file_uri_parse(lilv_node_as_uri(bundlenode), nullptr);
+            tmp = lilv_file_uri_parse2(lilv_node_as_uri(bundlenode), nullptr);
             if (tmp == nullptr)
                 continue;
 
@@ -4240,10 +4420,8 @@ const PluginInfo_Mini* const* get_all_plugins(void)
 
         if (const PluginInfo_Mini* const miniInfo = PLUGNFO_Mini[uri])
         {
-#if SHOW_ONLY_PLUGINS_WITH_MODGUI
-            if (miniInfo->gui.resourcesDirectory == nc)
+            if (kOnlyShowPluginsWithMODGUI && miniInfo->gui.resourcesDirectory == nc)
                 continue;
-#endif
             _get_plugs_mini_ret[curIndex++] = PLUGNFO_Mini[uri];
         }
     }
@@ -4533,7 +4711,9 @@ const PedalboardInfo_Mini* const* get_all_pedalboards(const int ptype)
     if (ptype == kPedalboardInfoFactoryOnly && FACTORYINFO != nullptr)
         return FACTORYINFO;
 
+#ifndef LILV_OPTION_LV2_PATH
     char* const oldlv2path = getenv_strdup_or_null("LV2_PATH");
+#endif
 
     const char* pedalboard_lv2_path;
     switch (ptype)
@@ -4555,11 +4735,19 @@ const PedalboardInfo_Mini* const* get_all_pedalboards(const int ptype)
         break;
     }
 
-    setenv("LV2_PATH", pedalboard_lv2_path, 1);
-
     LilvWorld* const w = lilv_world_new();
+
+#ifdef LILV_OPTION_LV2_PATH
+    LilvNode* const lv2path = lilv_new_string(w, pedalboard_lv2_path);
+    lilv_world_set_option(w, LILV_OPTION_LV2_PATH, lv2path);
+    lilv_free(lv2path);
+#else
+    setenv("LV2_PATH", pedalboard_lv2_path, 1);
+#endif
+
     lilv_world_load_all(w);
 
+#ifndef LILV_OPTION_LV2_PATH
     if (oldlv2path != nullptr)
     {
         setenv("LV2_PATH", oldlv2path, 1);
@@ -4569,6 +4757,7 @@ const PedalboardInfo_Mini* const* get_all_pedalboards(const int ptype)
     {
         unsetenv("LV2_PATH");
     }
+#endif
 
     LilvNode* const versiontypenode = lilv_new_uri(w, LILV_NS_MODPEDAL "version");
     LilvNode* const rdftypenode = lilv_new_uri(w, LILV_NS_RDF "type");
@@ -4623,14 +4812,23 @@ const PedalboardInfo_Mini* const* get_all_pedalboards(const int ptype)
 
 const char* const* get_broken_pedalboards(void)
 {
-    return nullptr;
-    // Custom path for pedalboards
+    // Nothing in Python calls this: webserver.py derives the broken list from
+    // get_all_pedalboards(), which already knows which boards are broken and does
+    // not need a second LilvWorld. Kept as upstream has it, for utils/test.cpp.
+    LilvWorld* const w = lilv_world_new();
+
+#ifdef LILV_OPTION_LV2_PATH
+    LilvNode* const lv2path = lilv_new_string(w, _get_lv2_pedalboards_path());
+    lilv_world_set_option(w, LILV_OPTION_LV2_PATH, lv2path);
+    lilv_free(lv2path);
+#else
     char* const oldlv2path = getenv_strdup_or_null("LV2_PATH");
     setenv("LV2_PATH", _get_lv2_pedalboards_path(), 1);
+#endif
 
-    LilvWorld* const w = lilv_world_new();
     lilv_world_load_all(w);
 
+#ifndef LILV_OPTION_LV2_PATH
     if (oldlv2path != nullptr)
     {
         setenv("LV2_PATH", oldlv2path, 1);
@@ -4640,6 +4838,7 @@ const char* const* get_broken_pedalboards(void)
     {
         unsetenv("LV2_PATH");
     }
+#endif
 
     LilvNode* const ingenblocknode = lilv_new_uri(w, LILV_NS_INGEN "block");
     LilvNode* const lv2protonode = lilv_new_uri(w, LILV_NS_LV2 "prototype");
@@ -4682,6 +4881,16 @@ const char* const* get_broken_pedalboards(void)
     }
 
     return nullptr;
+}
+
+// value of predicate on subject, or of legacyPredicate when predicate is absent
+static LilvNode* lilv_world_get_with_fallback(LilvWorld* const w, const LilvNode* const subject,
+                                              const LilvNode* const predicate, const LilvNode* const legacyPredicate)
+{
+    if (LilvNode* const node = lilv_world_get(w, subject, predicate, nullptr))
+        return node;
+
+    return lilv_world_get(w, subject, legacyPredicate, nullptr);
 }
 
 const PedalboardInfo* get_pedalboard_info(const char* const bundle)
@@ -4772,6 +4981,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     LilvNode* const ingen_head      = lilv_new_uri(w, LILV_NS_INGEN "head");
     LilvNode* const ingen_tail      = lilv_new_uri(w, LILV_NS_INGEN "tail");
     LilvNode* const ingen_value     = lilv_new_uri(w, LILV_NS_INGEN "value");
+    LilvNode* const ingen_poly      = lilv_new_uri(w, LILV_NS_INGEN "polyphonic");
     LilvNode* const lv2_maximum     = lilv_new_uri(w, LV2_CORE__maximum);
     LilvNode* const lv2_minimum     = lilv_new_uri(w, LV2_CORE__minimum);
     LilvNode* const lv2_name        = lilv_new_uri(w, LV2_CORE__name);
@@ -4784,7 +4994,15 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     LilvNode* const modpedal_width  = lilv_new_uri(w, LILV_NS_MODPEDAL "width");
     LilvNode* const modpedal_height = lilv_new_uri(w, LILV_NS_MODPEDAL "height");
     LilvNode* const modpedal_version = lilv_new_uri(w, LILV_NS_MODPEDAL "version");
+    LilvNode* const modpedal_formatVersion = lilv_new_uri(w, LILV_NS_MODPEDAL "formatVersion");
     LilvNode* const modpedal_instanceNumber = lilv_new_uri(w, LILV_NS_MODPEDAL "instanceNumber");
+    LilvNode* const modpedal_performanceVisible = lilv_new_uri(w, LILV_NS_MODPEDAL "performanceVisible");
+    LilvNode* const modpedal_performanceIndex = lilv_new_uri(w, LILV_NS_MODPEDAL "performanceIndex");
+    LilvNode* const modpedal_instanceLabel = lilv_new_uri(w, LILV_NS_MODPEDAL "instanceLabel");
+    // legacy terms written by alabs builds before pedal:formatVersion 2, read only as fallback
+    LilvNode* const modperf_visible = lilv_new_uri(w, LILV_NS_MODPERFORMANCE "visible");
+    LilvNode* const modperf_index = lilv_new_uri(w, LILV_NS_MODPERFORMANCE "index");
+    LilvNode* const mod_label = lilv_new_uri(w, LILV_NS_MOD "label");
 
     // --------------------------------------------------------------------------------------------------------
     // uri node (ie, "this")
@@ -4853,9 +5071,32 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
 
                 if (LilvNode* const proto = lilv_world_get(w, block, lv2_prototype, nullptr))
                 {
+                    bool visible = true;
+                    int perfview_index = -1;
                     const char* const uri = lilv_node_as_uri(proto);
-                    char* full_instance = lilv_file_uri_parse(lilv_node_as_string(block), nullptr);
                     char* instance;
+                    char* full_instance = lilv_file_uri_parse2(lilv_node_as_string(block), nullptr);
+                    char* label = nullptr;
+
+                    // instance label and performance view settings: modpedal# terms (format 2),
+                    // falling back to the legacy ones when absent
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_instanceLabel, mod_label))
+                    {
+                        label = strdup(lilv_node_as_string(node));
+                        lilv_node_free(node);
+                    }
+
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_performanceVisible, modperf_visible))
+                    {
+                        visible = lilv_node_as_bool(node);
+                        lilv_node_free(node);
+                    }
+
+                    if (LilvNode* const node = lilv_world_get_with_fallback(w, block, modpedal_performanceIndex, modperf_index))
+                    {
+                        perfview_index = lilv_node_as_int(node);
+                        lilv_node_free(node);
+                    }
 
                     if (strstr(full_instance, bundlepath) != nullptr)
                         instance = strdup(full_instance+(bundlepathsize+1));
@@ -4930,7 +5171,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                                   lilv_node_free(bind);
                               }
 
-                              char* portsymbol = lilv_file_uri_parse(lilv_node_as_string(portnode), nullptr);
+                              char* portsymbol = lilv_file_uri_parse2(lilv_node_as_string(portnode), nullptr);
 
                               if (strstr(portsymbol, full_instance) != nullptr)
                                   memmove(portsymbol, portsymbol+(full_instance_size+1), strlen(portsymbol)-full_instance_size);
@@ -4957,6 +5198,11 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                         lilv_nodes_free(portnodes);
                     }
 
+                    PerformancePluginInfo performanceInfo = {
+                        visible,
+                        perfview_index,
+                    };
+
                     plugs[count++] = {
                         true,
                         enabled != nullptr ? !lilv_node_as_bool(enabled) : true,
@@ -4967,7 +5213,9 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                         x != nullptr ? lilv_node_as_float(x) : 0.0f,
                         y != nullptr ? lilv_node_as_float(y) : 0.0f,
                         ports,
-                        (preset != nullptr && !lilv_node_equals(preset, urinode)) ? strdup(lilv_node_as_uri(preset)) : nc
+                        (preset != nullptr && !lilv_node_equals(preset, urinode)) ? strdup(lilv_node_as_uri(preset)) : nc,
+                        label == nullptr ? nc : label,
+                        performanceInfo
                     };
 
                     lilv_free(full_instance);
@@ -5014,14 +5262,34 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
                     continue;
                 }
 
-                char* tailstr = lilv_file_uri_parse(lilv_node_as_string(tail), nullptr);
-                char* headstr = lilv_file_uri_parse(lilv_node_as_string(head), nullptr);
+                char* tailstr = lilv_file_uri_parse2(lilv_node_as_string(tail), nullptr);
+                char* headstr = lilv_file_uri_parse2(lilv_node_as_string(head), nullptr);
 
                 if (strstr(tailstr, bundlepath) != nullptr)
                     memmove(tailstr, tailstr+(bundlepathsize+1), strlen(tailstr)-bundlepathsize);
 
                 if (strstr(headstr, bundlepath) != nullptr)
                     memmove(headstr, headstr+(bundlepathsize+1), strlen(headstr)-bundlepathsize);
+
+               #ifdef _WIN32
+                for (uint32_t i=0; tailstr[i] != '\0'; ++i)
+                {
+                    if (tailstr[i] == '\\')
+                    {
+                        tailstr[i] = '/';
+                        break;
+                    }
+                }
+
+                for (uint32_t i=0; headstr[i] != '\0'; ++i)
+                {
+                    if (headstr[i] == '\\')
+                    {
+                        headstr[i] = '/';
+                        break;
+                    }
+                }
+               #endif
 
                 conns[count++] = {
                     true,
@@ -5054,7 +5322,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
         {
             const LilvNode* const hwport = lilv_nodes_get(hwports, ithwp);
 
-            char* portsym = lilv_file_uri_parse(lilv_node_as_uri(hwport), nullptr);
+            char* portsym = lilv_file_uri_parse2(lilv_node_as_uri(hwport), nullptr);
 
             if (portsym == nullptr)
                 continue;
@@ -5355,6 +5623,21 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     }
 
     // --------------------------------------------------------------------------------------------------------
+    // format version (absent = 1, see http://moddevices.com/ns/modpedal#formatVersion)
+
+    info.formatVersion = 1;
+
+    if (LilvNodes* const nodes = lilv_plugin_get_value(p, modpedal_formatVersion))
+    {
+        const int formatVersion = lilv_node_as_int(lilv_nodes_get_first(nodes));
+
+        if (formatVersion > 0)
+            info.formatVersion = static_cast<unsigned int>(formatVersion);
+
+        lilv_nodes_free(nodes);
+    }
+
+    // --------------------------------------------------------------------------------------------------------
 
     lilv_node_free(ingen_arc);
     lilv_node_free(ingen_block);
@@ -5364,6 +5647,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     lilv_node_free(ingen_head);
     lilv_node_free(ingen_tail);
     lilv_node_free(ingen_value);
+    lilv_node_free(ingen_poly);
     lilv_node_free(lv2_maximum);
     lilv_node_free(lv2_minimum);
     lilv_node_free(lv2_name);
@@ -5376,11 +5660,19 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
     lilv_node_free(modpedal_width);
     lilv_node_free(modpedal_height);
     lilv_node_free(modpedal_version);
+    lilv_node_free(modpedal_formatVersion);
     lilv_node_free(modpedal_instanceNumber);
+    lilv_node_free(modpedal_performanceVisible);
+    lilv_node_free(modpedal_performanceIndex);
+    lilv_node_free(modpedal_instanceLabel);
+    lilv_node_free(modperf_visible);
+    lilv_node_free(modperf_index);
+    lilv_node_free(mod_label);
     lilv_node_free(rdftypenode);
     lilv_world_free(w);
 
     _get_pedal_info_ret = &info;
+
     return &info;
 }
 
@@ -5564,7 +5856,7 @@ const PedalboardPluginValues* get_pedalboard_plugin_values(const char* bundle)
     LILV_FOREACH(nodes, itblocks, blocks)
     {
         const LilvNode* const block = lilv_nodes_get(blocks, itblocks);
-        char* full_instance = lilv_file_uri_parse(lilv_node_as_string(block), nullptr);
+        char* full_instance = lilv_file_uri_parse2(lilv_node_as_string(block), nullptr);
         char* instance;
 
         if (strstr(full_instance, bundlepath) != nullptr)
@@ -5596,7 +5888,7 @@ const PedalboardPluginValues* get_pedalboard_plugin_values(const char* bundle)
                   if (portvalue == nullptr)
                       continue;
 
-                  char* portsymbol = lilv_file_uri_parse(lilv_node_as_string(portnode), nullptr);
+                  char* portsymbol = lilv_file_uri_parse2(lilv_node_as_string(portnode), nullptr);
 
                   if (strstr(portsymbol, full_instance) != nullptr)
                       memmove(portsymbol, portsymbol+(full_instance_size+1), strlen(portsymbol)-full_instance_size);
@@ -5759,11 +6051,19 @@ const StatePortValue* get_state_port_values(const char* const state)
 
     LilvWorld* const w = W;
 
+   #ifdef _WIN32
+    putenv("LILV_STATE_SKIP_PROPERTIES=2");
+   #else
     setenv("LILV_STATE_SKIP_PROPERTIES", "2", 1);
+   #endif
 
     LilvState* const lstate = lilv_state_new_from_string(w, &uridMap, state);
 
+   #ifdef _WIN32
+    putenv("LILV_STATE_SKIP_PROPERTIES=");
+   #else
     unsetenv("LILV_STATE_SKIP_PROPERTIES");
+   #endif
 
     if (lstate != nullptr)
     {
@@ -5861,17 +6161,6 @@ const char* file_uri_parse(const char* const fileuri)
     _file_uri_parse_ret = lilv_file_abspath(fileuri);
 
     return _file_uri_parse_ret != nullptr ? _file_uri_parse_ret : nc;
-}
-
-void set_cpu_affinity(const int cpu)
-{
-#ifdef __linux__
-     printf("NOTE: Running pinned to core #%d\n", cpu+1);
-     cpu_set_t cpuset;
-     CPU_ZERO(&cpuset);
-     CPU_SET(cpu, &cpuset);
-     sched_setaffinity(0, sizeof(cpuset), &cpuset);
-#endif
 }
 
 // --------------------------------------------------------------------------------------------------------

@@ -6,6 +6,7 @@ import os
 import json
 from ctypes import *
 from mod import get_unique_name
+from sys import platform
 
 # ------------------------------------------------------------------------------------------------------------
 # Convert a ctypes c_char_p into a python string
@@ -159,13 +160,21 @@ def unionToDict(struct):
 
 # ------------------------------------------------------------------------------------------------------------
 
-tryPath1 = os.path.join(os.path.dirname(__file__), "libmod_utils.so")
-tryPath2 = os.path.join(os.path.dirname(__file__), "..", "utils", "libmod_utils.so")
+if platform == 'win32':
+    ext = "dll"
+else:
+    ext = "so"
+
+tryPath1 = os.path.join(os.path.dirname(__file__), "libmod_utils." + ext)
+tryPath2 = os.path.join(os.path.dirname(__file__), "..", "lib", "libmod_utils." + ext)
+tryPath3 = os.path.join(os.path.dirname(__file__), "..", "utils", "libmod_utils." + ext)
 
 if os.path.exists(tryPath1):
     utils = cdll.LoadLibrary(tryPath1)
-else:
+elif os.path.exists(tryPath2):
     utils = cdll.LoadLibrary(tryPath2)
+else:
+    utils = cdll.LoadLibrary(tryPath3)
 
 # PluginLicenseType
 kPluginLicenseNonCommercial = 0
@@ -227,6 +236,15 @@ class PluginGUI_Mini(Structure):
         ("thumbnail", c_char_p),
     ]
 
+class PluginPortGroup(Structure):
+    _fields_ = [
+        ("valid", c_bool),
+        ("uri", c_char_p),
+        ("symbol", c_char_p),
+        ("name", c_char_p),
+        ("index", c_uint),
+    ]
+
 class PluginPortRanges(Structure):
     _fields_ = [
         ("minimum", c_float),
@@ -259,6 +277,7 @@ class PluginPort(Structure):
         ("units", PluginPortUnits),
         ("comment", c_char_p),
         ("designation", c_char_p),
+        ("group", c_char_p),
         ("properties", POINTER(c_char_p)),
         ("rangeSteps", c_int),
         ("scalePoints", POINTER(PluginPortScalePoint)),
@@ -349,6 +368,7 @@ class PluginInfo(Structure):
         ("bundles", POINTER(c_char_p)),
         ("gui", PluginGUI),
         ("ports", PluginPorts),
+        ("portGroups", POINTER(PluginPortGroup)),
         ("parameters", POINTER(PluginParameter)),
         ("presets", POINTER(PluginPreset)),
         ("patchstorage", c_char_p),
@@ -392,6 +412,12 @@ class PluginInfo_Essentials(Structure):
         ("builder", c_int),
     ]
 
+class PerformancePluginInfo(Structure):
+    _fields_ = [
+        ("visible", c_bool),
+        ("index", c_int),
+    ]
+
 class PedalboardMidiControl(Structure):
     _fields_ = [
         ("channel", c_int8),
@@ -422,6 +448,8 @@ class PedalboardPlugin(Structure):
         ("y", c_float),
         ("ports", POINTER(PedalboardPluginPort)),
         ("preset", c_char_p),
+        ("label", c_char_p),
+        ("performance", PerformancePluginInfo)
     ]
 
 class PedalboardConnection(Structure):
@@ -480,6 +508,7 @@ class PedalboardInfo(Structure):
         ("hardware", PedalboardHardware),
         ("timeInfo", PedalboardTimeInfo),
         ("version", c_uint),
+        ("formatVersion", c_uint),
     ]
 
 class PedalboardInfo_Mini(Structure):
@@ -533,6 +562,7 @@ c_struct_types = (PluginAuthor,
                   PluginPorts,
                   PluginLongParameterRanges,
                   PedalboardMidiControl,
+                  PerformancePluginInfo,
                   PedalboardHardware,
                   PedalboardTimeInfo)
 
@@ -540,6 +570,7 @@ c_structp_types = (POINTER(PluginGUIPort),
                    POINTER(PluginPortScalePoint),
                    POINTER(PluginPort),
                    POINTER(PluginParameter),
+                   POINTER(PluginPortGroup),
                    POINTER(PluginPreset),
                    POINTER(PedalboardPlugin),
                    POINTER(PedalboardConnection),
@@ -623,9 +654,6 @@ utils.list_plugins_in_bundle.restype  = POINTER(c_char_p)
 
 utils.file_uri_parse.argtypes = (c_char_p,)
 utils.file_uri_parse.restype  = c_char_p
-
-utils.set_cpu_affinity.argtypes = (c_int,)
-utils.set_cpu_affinity.restype  = None
 
 utils.init_jack.argtypes = None
 utils.init_jack.restype  = c_bool
@@ -744,13 +772,24 @@ def get_all_plugins():
         decodePatchstorageJsonInStructDict(p)
     return plugins
 
+# Plugins implemented by mod-host itself that have no bypass: mod-host ignores "bypass" for them, so nothing
+# (dialog switch, addressing, MIDI learn) may offer one. mod-host detects them by the same URIs (src/effects.c).
+PLUGINS_WITHOUT_BYPASS = (
+    "http://moddevices.com/plugins/mod-devel/Buffer",
+)
+
+def is_plugin_bypassable(uri):
+    return uri not in PLUGINS_WITHOUT_BYPASS
+
 # get a specific plugin
 # NOTE: may throw
 def get_plugin_info(uri):
     info = utils.get_plugin_info(uri.encode("utf-8"))
     if not info:
         raise Exception
-    return decodePatchstorageJsonInStructDict(structToDict(info.contents))
+    info = decodePatchstorageJsonInStructDict(structToDict(info.contents))
+    info['bypassable'] = is_plugin_bypassable(uri)
+    return info
 
 # get a specific plugin (non-cached specific info)
 # NOTE: may throw
@@ -758,7 +797,9 @@ def get_non_cached_plugin_info(uri):
     info = utils.get_non_cached_plugin_info(uri.encode("utf-8"))
     if not info:
         raise Exception
-    return structToDict(info.contents)
+    info = structToDict(info.contents)
+    info['bypassable'] = is_plugin_bypassable(uri)
+    return info
 
 # get a specific plugin's modgui
 # NOTE: may throw
@@ -928,12 +969,6 @@ def get_bundle_dirname(bundleuri):
         bundle = os.path.dirname(bundle)
 
     return bundle
-
-# ------------------------------------------------------------------------------------------------------------
-# helper utilities
-
-def set_cpu_affinity(cpu):
-    utils.set_cpu_affinity(cpu)
 
 # ------------------------------------------------------------------------------------------------------------
 # jack stuff

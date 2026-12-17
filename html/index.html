@@ -28,6 +28,7 @@
 {% end %}
 <meta name="msapplication-TileColor" content="#111111">
 <meta name="theme-color" content="#111111">
+<meta name="mobile-web-app-capable" content="yes"> 
 
 <link rel="stylesheet" type="text/css" href="css/fontello/css/fontello.css?v={{version}}"/>
 <link rel="stylesheet" type="text/css" href="css/main.css?v={{version}}"/>
@@ -38,6 +39,9 @@
 <link rel="stylesheet" type="text/css" href="resources/pedals/default.css?v={{version}}"/>
 <link rel="stylesheet" type="text/css" href="js/lib/slick/slick.css?v={{version}}"/>
 <link rel="stylesheet" type="text/css" href="js/lib/slick/slick-theme.css?v={{version}}"/>
+{% if desktop_app %}
+<link rel="stylesheet" type="text/css" href="css/desktop-app.css?v={{version}}"/>
+{% end %}
 
 <style type="text/css">
     /* STYLE FOR LOADING ANIMATION */
@@ -60,20 +64,37 @@
 <script type="text/javascript" src="js/lib/arrive.min.js?v={{version}}"></script>
 <script type="text/javascript" src="js/lib/lunr.min.js?v={{version}}"></script>
 <script type="text/javascript" src="js/lib/slick/slick.min.js?v={{version}}"></script>
+<script type="text/javascript" src="js/lib/crypto-js.min.js?v={{version}}"></script>
+
+<script type="module">
+  // Import ESM modules for Tone3000 client functionality
+  import { startSelectFlowPopup, exchangeCode } from './js/lib/t3k/tone3000-client.js?v={{version}}';
+
+  // make select API available to legacy javascript code
+  window.Tone3000Client = {
+    startSelectFlowPopup: startSelectFlowPopup,
+    exchangeCode: exchangeCode,
+    getTokens: function() {
+        const raw = sessionStorage.getItem('mod_t3k_tokens');
+        return raw ? JSON.parse(raw) : null;
+    },
+    setTokens: function(tokens) {
+        sessionStorage.setItem('mod_t3k_tokens', JSON.stringify(tokens));
+    }
+  }
+</script>
 
 <script type="text/javascript">
     {% autoescape None %}
     var TEMPLATES = {}
     SITEURL = '{{cloud_url}}'
-    CLOUD_LABS_URL = '{{cloud_labs_url}}'
-    PATCHSTORAGE_ENABLED = '{{patchstorage_enabled}}'
+    PATCHSTORAGE_ENABLED = '{% if patchstorage_enabled %}true{% else %}false{% end %}'
     PATCHSTORAGE_API_URL = '{{patchstorage_api_url}}'
     PATCHSTORAGE_PLATFORM_ID = '{{patchstorage_platform_id}}'
     PATCHSTORAGE_TARGET_ID = '{{patchstorage_target_id}}'
-    BLOKAS_ENABLED = '{{blokas_enabled}}'
+    BLOKAS_ENABLED = '{% if blokas_enabled %}true{% else %}false{% end %}'
     PLUGINS_URL      = '{{plugins_url}}'
     PEDALBOARDS_URL  = '{{pedalboards_url}}'
-    PEDALBOARDS_LABS_URL  = '{{pedalboards_labs_url}}'
     CONTROLCHAIN_URL = '{{controlchain_url}}'
     LV2_PLUGIN_DIR   = '{{lv2_plugin_dir}}'
     VERSION          = '{{version}}'
@@ -85,14 +106,23 @@
     var DEFAULT_ICON_TEMPLATE = '{{default_icon_template}}'
     var DEFAULT_SETTINGS_TEMPLATE = '{{default_settings_template}}'
     var DEFAULT_PEDALBOARD = '{{default_pedalboard}}'
+    var PEDALBOARD_FILE_EXTENSION = '.modpedalboard'
     var FAVORITES = {{favorites}}
     var PREFERENCES = {{preferences}}
     var ADDRESSING_PAGES = {{addressing_pages}}
+    var T3K_API_KEY = '{{t3k_api_key}}'
+    // Effective Tone3000 availability: T3K_ENABLED on the server AND a publishable key.
+    // A string, like BLOKAS_ENABLED, because it is read by string comparison in JS.
+    var T3K_ENABLED = '{% if t3k_enabled %}true{% else %}false{% end %}'
     var DEBUG = true;
     if (!DEBUG) {
         console = console || {}
         console.log = function() {}
     }
+
+    var CLOUD_TERMS_ACCEPTED = PREFERENCES['cloud-terms-accepted'] === "true";
+    var USING_MOD_DESKTOP = {{using_desktop}};
+    var USING_MOD_DEVICE = {{using_mod}} && !{{using_desktop}};
 
     /*
     var INFO = {
@@ -109,6 +139,7 @@
 $('document').ready(function() {
     desktop = new Desktop({
         titleBox: $('#pedalboard-info h1'),
+        performanceTitleBox: $('#performance-title'),
         pedalboard: $('#pedalboard-dashboard'),
         zoomIn: $('.zoom-in'),
         zoomOut: $('.zoom-out'),
@@ -119,6 +150,7 @@ $('document').ready(function() {
         pedalPresetsList: $("#pedal-presets-list"),
         pedalPresetsOverlay: $("#pedal-presets-list-input"),
         updateDeviceWindow: $('#cc-device-update-window'),
+        inputBox: $('#input-box'),
         saveBox: $('#save-pedalboard'),
         saveButton: $('#pedalboard-info .js-save'),
         saveAsButton: $('#pedalboard-info .js-save-as'),
@@ -139,6 +171,8 @@ $('document').ready(function() {
         cloudPluginBoxTrigger: $('#mod-cloud-plugins'),
         patchstorageBox: $('#patchstorage-library'),
         patchstorageBoxTrigger: $('#patchstorage'),
+        performanceBox: $('#performance'),
+        performanceBoxTrigger: $('#main-menu #performance-trigger'),
         pedalboardBox: $('#pedalboards-library'),
         pedalboardBoxTrigger: $('#main-menu #mod-pedalboard'),
         bankBox: $('#bank-library'),
@@ -163,6 +197,10 @@ $('document').ready(function() {
         xrunsButton: $('#mod-xruns'),
         cpuStatsButton: $('#mod-cpu-stats'),
         recorderButton: $('#mod-recorder'),
+        cpuButton: $('#mod-cpu'),
+        cpuLoadWindow: $('#cpu-load-window'),
+        cpuLoadList: $('#cpu-load-list'),
+        cpuLoadSummary: $('#cpu-load-summary'),
     })
 
     if ('{{bundlepath}}' && '{{title}}') {
@@ -177,20 +215,10 @@ $('document').ready(function() {
         $('#mod-bypassRight').hide()
     }
 
-    if ({{using_app}}) {
-        desktop.setupApp()
-    }
-
-    if ({{using_mod}}) {
-        desktop.authenticateDevice(function (ok) {
-            if (ok) {
-                console.log("MOD authentication succeeded")
-                desktop.resetPedalboardStats();
-            } else {
-                console.log("MOD authentication failed")
-                desktop.upgradeWindow.upgradeWindow('setErrored')
-            }
-        })
+    if (USING_MOD_DEVICE) {
+        if (CLOUD_TERMS_ACCEPTED) {
+            desktop.setupDeviceAuthentication()
+        }
     } else {
         desktop.upgradeWindow.upgradeWindow('setErrored')
 
@@ -204,86 +232,7 @@ $('document').ready(function() {
         $('#mod-status').show().statusTooltip('updatePosition')
     }
 
-    if ({{blokas_enabled}}) {
-
-        function do_blokas_update(silent = false) {
-            $.ajax({
-                type: 'GET',
-                url: '/apt/check',
-                success: function (resp) {
-                    if (!resp.current) {
-                        //if (!silent) { alert('Oops, something went wrong! 😔') }
-                        return false
-                    }
-                    
-                    if (!resp.latest) {
-                        if (!silent) { alert('Failed to get the latest available version! 😔\nMake sure your device is connected to the internet. 🌐') }
-                        return false
-                    }
-
-                    if (resp.latest == resp.current) {
-                        if (!silent) { alert(`Congrats! You have the latest version: ${resp.latest} 👍`) }
-                        return false
-                    }
-
-                    if (silent) {
-                        $('#blokas-update').statusTooltip('message', 'Update Available', true)
-                        $('#blokas-update').mouseover();
-                        setTimeout(function () {
-                            $('#blokas-update').mouseleave();
-                        }, 10000)
-                        return true
-                    }
-
-                    if (!confirm(`New version is available! 🤯 \nLatest version: ${resp.latest} \nCurrent version: ${resp.current} \nUpdate can take up to 10 minutes. \nContinue? 👌`))
-                        return
-                    
-                    $.ajax({
-                        type: 'GET',
-                        url: '/apt/upgrade',
-                        success: function (resp) {
-                            if (resp.error) {
-                                //alert('Oops, something went wrong! 😔')
-                                location.reload()
-                                return
-                            }
-                            location.reload()
-                        },
-                        error: function (xhr, status, error) {
-                            console.log(error)
-                            //alert('Oops, something went wrong! 😔')
-                            location.reload()
-                        },
-                        cache: false,
-                        dataType: 'json',
-                        timeout: 1000 * 300
-                    })
-
-                    desktop.blockUI(true)
-                },
-                error: function (xhr, status, error) {
-                    console.log(error)
-                    //alert('Oops, something went wrong! 😔')
-                },
-                cache: false,
-                dataType: 'json'
-            })
-        }
-
-        $('#mod-devices').hide()
-        $('#mod-online-pedalboards').hide()
-        $('#mod-cloud-plugins').hide()
-        $('#mod-settings').hide()
-        $('#mod-status').hide()
-        $('#mod-update').hide()
-        $('#blokas-update').hide()
-        $('#blokas-update').statusTooltip()
-        $('#blokas-update').statusTooltip('message', 'Check for Updates', true)
-        $('#blokas-update').click(function () {
-            do_blokas_update()
-        })
-        do_blokas_update(false)
-
+    if (BLOKAS_ENABLED === 'true') {
         // disable all calls to domain moddevices.com
         $(document).ajaxSend(function (event, xhr, options) {
             if (options.url && !options.url.startsWith('/') && xhr.abort) {
@@ -293,21 +242,80 @@ $('document').ready(function() {
         })
     }
 
-    if (!{{patchstorage_enabled}}) {
+    if (PATCHSTORAGE_ENABLED !== 'true') {
         $('#patchstorage').hide()
     }
+
+    if (BLOKAS_ENABLED === 'true') {
+        // The MOD plugin store is filtered by bin_compat, which comes from the
+        // hardware descriptor at /etc/mod-hardware-descriptor.json. pi-Stomp has
+        // no such file, so the page sends bin_compat=Unknown and the API answers
+        // with no cloud plugins at all: the store would list only what is already
+        // installed. PatchStorage (platform 8046 / target 8280) is the store that
+        // actually serves this hardware, so hide this one rather than show an
+        // empty one. Revisit if pi-Stomp ever gets a descriptor with bin-compat.
+        $('#mod-cloud-plugins').hide()
+
+        // Control Chain is MOD's own footswitch/peripheral bus. pi-Stomp drives its
+        // LCD, encoders and switches directly, so this window can only ever say
+        // "no devices"; its update check also reaches download.mod.audio.
+        $('#mod-devices').hide()
+
+        // The whole settings screen is MOD-specific: every preference under
+        // /system/prefs and /system/exechange is written to /data, which does not
+        // exist on pi-Stomp (/home/pistomp/data does), buffer size restarts the
+        // wrong unit, and Backup & Restore shells out to mod-backup, which is not
+        // installed. Hiding the icon is what keeps those unreachable; the server
+        // routes themselves are untouched. See docs/settings-hidden.md.
+        $('#mod-settings').hide()
+    }
+
+    if (PREFERENCES['plugins-folded'] == "true") {
+        desktop.effectBox.effectBox('toggle')
+    }
+    if (PREFERENCES['show-unstable-plugins'] == "true") {
+        $("#cloud-plugins-release-filter").removeClass("mod-hidden")
+    }
+    desktop.pedalboardBox.pedalboardBox('initViewMode', PREFERENCES['pb-view-mode'])
+
+    // "Report a problem": always reachable from the main screen for now. Once the
+    // update service can tell us whether the running build is published to everyone
+    // (group 0), this button is meant to stay only while the build is a release
+    // candidate, and live in Settings the rest of the time.
+    desktop.problemReport = new ProblemReport({
+        version: '{{version}}',
+        feedbackUrl: '{{feedback_url}}',
+        getPedalboard: function () {
+            var plugins = desktop.pedalboard.data('plugins') || {}
+            var uris = []
+            for (var instance in plugins) {
+                var uri = plugins[instance].data('uri')
+                if (uri) {
+                    uris.push(uri)
+                }
+            }
+            return { title: desktop.title || 'Untitled', plugins: uris }
+        },
+        getStats: function () {
+            return { xruns: cached_xruns, cpuLoad: cached_cpuLoad }
+        },
+    })
+    $('#mod-report').click(function () {
+        desktop.problemReport.open()
+    })
+
+{% if desktop_app %}
+    DesktopApp.setup(desktop)
+    $('body').addClass('preset-share pedalboard-share')
+    DesktopApp.checkForUpdate('{{version}}', {{desktop_update_check}}, '{{desktop_platform}}')
+{% else %}
+    apply_ui_tools()
 
     if (PREFERENCES['dev-mode'] == "on") {
         console.log('DEV Mode Enabled')
         enable_dev_mode(true)
     }
-    if (PREFERENCES['plugins-folded'] == "true") {
-        desktop.effectBox.effectBox('toggle')
-    }
-    if (PREFERENCES['show-labs-plugins'] == "true") {
-        $("#cloud-plugins-source").parent().show()
-    }
-    desktop.pedalboardBox.pedalboardBox('initViewMode', PREFERENCES['pb-view-mode'])
+{% end %}
 
     // start code for ajax loading bar
 
@@ -324,6 +332,42 @@ $('document').ready(function() {
     });
 
     // end code for ajax loading bar
+
+    // start of terms handling
+{% if blokas_enabled %}
+    // pi-stomp has no MOD online services: no Terms dialog, no usage statistics.
+    // The semicolon is not optional: the next statement starts with "(" (the mobile
+    // check IIFE below), and without it that call is parsed as calling this assignment.
+    desktop.setupMatomo = function () {};
+{% else %}
+    var terms = $('#mod-cloud-terms')
+    if (PREFERENCES['cloud-terms-accepted'] !== undefined && (USING_MOD_DEVICE || PREFERENCES['cloud-terms-accepted'] === "true")) {
+        if (CLOUD_TERMS_ACCEPTED) {
+            desktop.setupMatomo()
+            terms.hide()
+            $('#pedalboard-info').find('.js-cloud').show()
+        }
+        terms.hide()
+    } else {
+        terms.find('.js-accept').click(function () {
+            CLOUD_TERMS_ACCEPTED = true
+            desktop.saveConfigValue("cloud-terms-accepted", true)
+            desktop.setupMatomo()
+            if (USING_MOD_DEVICE) {
+                desktop.setupDeviceAuthentication()
+                $('#pedalboard-info').find('.js-cloud').show()
+            }
+            terms.hide()
+        })
+        terms.find('.js-reject').click(function () {
+            desktop.saveConfigValue("cloud-terms-accepted", false)
+            terms.hide()
+        })
+        terms.show()
+    }
+{% end %}
+
+    // end of terms handling
 
     /*
     $.ajax({
@@ -357,10 +401,43 @@ $('document').ready(function() {
         }
     })();
     */
+
+    (function () {
+        const mobileCheck = function() {
+            let check = false;
+            (function(a){if(/(android|bb\d+|meego).+mobile|avantgo|bada\/|blackberry|blazer|compal|elaine|fennec|hiptop|iemobile|ip(hone|od)|iris|kindle|lge |maemo|midp|mmp|mobile.+firefox|netfront|opera m(ob|in)i|palm( os)?|phone|p(ixi|re)\/|plucker|pocket|psp|series(4|6)0|symbian|treo|up\.(browser|link)|vodafone|wap|windows ce|xda|xiino/i.test(a)||/1207|6310|6590|3gso|4thp|50[1-6]i|770s|802s|a wa|abac|ac(er|oo|s\-)|ai(ko|rn)|al(av|ca|co)|amoi|an(ex|ny|yw)|aptu|ar(ch|go)|as(te|us)|attw|au(di|\-m|r |s )|avan|be(ck|ll|nq)|bi(lb|rd)|bl(ac|az)|br(e|v)w|bumb|bw\-(n|u)|c55\/|capi|ccwa|cdm\-|cell|chtm|cldc|cmd\-|co(mp|nd)|craw|da(it|ll|ng)|dbte|dc\-s|devi|dica|dmob|do(c|p)o|ds(12|\-d)|el(49|ai)|em(l2|ul)|er(ic|k0)|esl8|ez([4-7]0|os|wa|ze)|fetc|fly(\-|_)|g1 u|g560|gene|gf\-5|g\-mo|go(\.w|od)|gr(ad|un)|haie|hcit|hd\-(m|p|t)|hei\-|hi(pt|ta)|hp( i|ip)|hs\-c|ht(c(\-| |_|a|g|p|s|t)|tp)|hu(aw|tc)|i\-(20|go|ma)|i230|iac( |\-|\/)|ibro|idea|ig01|ikom|im1k|inno|ipaq|iris|ja(t|v)a|jbro|jemu|jigs|kddi|keji|kgt( |\/)|klon|kpt |kwc\-|kyo(c|k)|le(no|xi)|lg( g|\/(k|l|u)|50|54|\-[a-w])|libw|lynx|m1\-w|m3ga|m50\/|ma(te|ui|xo)|mc(01|21|ca)|m\-cr|me(rc|ri)|mi(o8|oa|ts)|mmef|mo(01|02|bi|de|do|t(\-| |o|v)|zz)|mt(50|p1|v )|mwbp|mywa|n10[0-2]|n20[2-3]|n30(0|2)|n50(0|2|5)|n7(0(0|1)|10)|ne((c|m)\-|on|tf|wf|wg|wt)|nok(6|i)|nzph|o2im|op(ti|wv)|oran|owg1|p800|pan(a|d|t)|pdxg|pg(13|\-([1-8]|c))|phil|pire|pl(ay|uc)|pn\-2|po(ck|rt|se)|prox|psio|pt\-g|qa\-a|qc(07|12|21|32|60|\-[2-7]|i\-)|qtek|r380|r600|raks|rim9|ro(ve|zo)|s55\/|sa(ge|ma|mm|ms|ny|va)|sc(01|h\-|oo|p\-)|sdk\/|se(c(\-|0|1)|47|mc|nd|ri)|sgh\-|shar|sie(\-|m)|sk\-0|sl(45|id)|sm(al|ar|b3|it|t5)|so(ft|ny)|sp(01|h\-|v\-|v )|sy(01|mb)|t2(18|50)|t6(00|10|18)|ta(gt|lk)|tcl\-|tdg\-|tel(i|m)|tim\-|t\-mo|to(pl|sh)|ts(70|m\-|m3|m5)|tx\-9|up(\.b|g1|si)|utst|v400|v750|veri|vi(rg|te)|vk(40|5[0-3]|\-v)|vm40|voda|vulc|vx(52|53|60|61|70|80|81|83|85|98)|w3c(\-| )|webc|whit|wi(g |nc|nw)|wmlb|wonu|x700|yas\-|your|zeto|zte\-/i.test(a.substr(0,4))) check = true;})(navigator.userAgent||navigator.vendor||window.opera);
+            return check;
+        };
+        const touchCheck = function() {
+            return (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (navigator.msMaxTouchPoints > 0));
+        };
+
+        desktop.isMobile = (navigator?.userAgentData?.mobile ?? false) || mobileCheck();
+        desktop.isTouchDevice = desktop.isMobile || touchCheck();
+
+        if (desktop.isMobile) {
+            $('body').addClass('mobile');
+        }
+    })();
+
+    // prevent window context menu on mobile devices
+    if (desktop.isMobile) {
+        window.oncontextmenu = function(e) {
+            e.preventDefault()
+            e.stopPropagation()
+        }
+    }
 })
 </script>
 
+{% if desktop_app %}
+{# MOD Desktop gets its own mustache partials through this shared endpoint. The
+   endpoint is cache-forever, and a Desktop build's `version` can repeat between
+   packages, so the cache key differs from any response that lacked them. #}
+<script type="text/javascript" src="js/templates.js?v={{version}}&desktop_app_templates=1"></script>
+{% else %}
 <script type="text/javascript" src="js/templates.js?v={{version}}"></script>
+{% end %}
 <script type="text/javascript" src="js/common.js?v={{version}}"></script>
 <script type="text/javascript" src="js/wait.js?v={{version}}"></script>
 <script type="text/javascript" src="js/file_transfer.js?v={{version}}"></script>
@@ -368,8 +445,15 @@ $('document').ready(function() {
 <script type="text/javascript" src="js/modgui.js?v={{version}}"></script>
 <script type="text/javascript" src="js/notification.js?v={{version}}"></script>
 <script type="text/javascript" src="js/installation.js?v={{version}}"></script>
+{% if desktop_app %}
+{# The MOD Desktop seam. A device never loads it: nothing else on this page
+   mentions DesktopApp outside a desktop_app block, and hardware.js only does
+   so behind isApp(). #}
+<script type="text/javascript" src="js/desktop-app.js?v={{version}}"></script>
+{% end %}
 <script type="text/javascript" src="js/desktop.js?v={{version}}"></script>
 <script type="text/javascript" src="js/pedalboard.js?v={{version}}"></script>
+<script type="text/javascript" src="js/performance.js?v={{version}}"></script>
 <script type="text/javascript" src="js/pedalboards.js?v={{version}}"></script>
 <script type="text/javascript" src="js/file_manager.js?v={{version}}"></script>
 <script type="text/javascript" src="js/banks.js?v={{version}}"></script>
@@ -387,8 +471,16 @@ $('document').ready(function() {
 <script type="text/javascript" src="js/cc-manager.js?v={{version}}"></script>
 <script type="text/javascript" src="js/transport.js?v={{version}}"></script>
 <script type="text/javascript" src="js/nprogress.js?v={{version}}"></script>
+<script type="text/javascript" src="js/utils/stereo.js?v={{version}}"></script>
+<script type="text/javascript" src="js/utils/teleport.js?v={{version}}"></script>
 <script type="text/javascript" src="js/utils/tempo.js?v={{version}}"></script>
+<script type="text/javascript" src="js/utils/criticalpath.js?v={{version}}"></script>
 <script type="text/javascript" src="js/utils/plugins.js?v={{version}}"></script>
+<script type="text/javascript" src="js/report.js?v={{version}}"></script>
+<script type="text/javascript" src="js/cpuload.js?v={{version}}"></script>
+
+<!-- For browsers with shields on, avoid breaking on Matomo related code -->
+<script>var _paq = { push: new Function() }</script>
 
 </head>
 <!-- END HEAD -->
@@ -440,6 +532,58 @@ $('document').ready(function() {
 <!-- NOTIFICATIONS -->
 <div id="notifications" class="mod-hidden mod-init-hidden"></div>
 <!-- END NOTIFICATIONS -->
+
+{% if using_desktop == 'true' or using_mod == 'true' %}
+<!-- CLOUD-TERMS-WINDOW -->
+<div id="mod-cloud-terms" class="save-popup mod-hidden">
+    <div class="mod-box">
+        {% if using_desktop == 'true' %}
+        <h1>Welcome to MOD Desktop!</h1>
+        <div>
+            <p>
+                We're thrilled to have you on board and can't wait for you to explore all the amazing features we've built for you.
+                Before you dive in, there's just a little bit of housekeeping to take care of.<br/>
+                By using this application you're agreeing to our
+                <a href="/desktop-tou.html" target="_blank">Terms of Use</a>
+                and
+                <a href="/desktop-pp.html" target="_blank">Privacy Policy</a>.
+                They outline how we work together, use your data, and protect your privacy – ensuring a safe and enjoyable experience for everyone.<br/>
+                So, take a quick moment to review these documents.
+                Once you're all set, the world of MOD is yours to explore.
+                Happy modding!<br/>
+            </p>
+        </div>
+        {% else %}
+        <h1 class="pull-left">Terms of Use for MOD online components</h1>
+        <span class="js-reject close">&times;</span>
+        <div class="bottom">
+            <div class="clearfix"></div>
+            <p>
+                (NOTE: THIS AN EXAMPLE TEXT YET TO BE REVIEWED)<br/>
+                Your MOD unit can receive firmware updates over the internet, and also download new plugins and pedalboards.<br/>
+                The use of these online services is under Terms of Use and Privacy Policy in order to comply with different regulatory laws across the globe.<br/>
+            </p>
+            <p>
+                Please review our
+                <a href="/desktop-tou.html" target="_blank">Terms of Use</a>
+                and
+                <a href="/desktop-pp.html" target="_blank">Privacy Policy</a> before continuing.<br/>
+                While you can freely use your MOD unit without accepting these terms, you must agree to them in order to enable or perform any online interaction.
+            </p>
+        </div>
+        {% end %}
+        <div class="controls actions">
+            {% if using_desktop == 'true' %}
+            <button class="js-accept btn btn-success">Agree and Continue</button>
+            {% else %}
+            <button class="js-reject btn btn-danger">Disagree</button>
+            <button class="js-accept btn btn-success">Agree</button>
+            {% end %}
+        </div>
+    </div>
+</div>
+<!-- END CLOUD-TERMS-WINDOW -->
+{% end %}
 
 <!-- WRAPPER -->
 <div id="wrapper" class="mod-init-hidden">
@@ -497,7 +641,7 @@ $('document').ready(function() {
             <div class="box">
                 <h1 class="pull-left">SHARE</h1><span class="js-cancel close">&times;</span>
                 <div class="unstable-warning mod-hidden">
-                  <b>Warning:</b> This pedalboard contains MOD Labs plugins and won't be available to most users
+                  <b>Warning:</b> This pedalboard contains beta plugins and won't be available to most users
                 </div>
                 <form>
                     <div class="clearfix"></div>
@@ -617,7 +761,7 @@ $('document').ready(function() {
                     <button class="js-reset">New Pedalboard</button>
                     <button class="js-save">Save</button>
                     <button class="js-save-as">Save as</button>
-                    <button class="js-cloud">Share</button>
+                    <button class="js-cloud mod-hidden">Share</button>
                 </div>
             </div>
             <!-- END PEDALBOARD-SETTINGS -->
@@ -637,6 +781,39 @@ $('document').ready(function() {
         <!-- END PEDALBOARD-DASHBOARD -->
 
         <!-- MIDI DEVICE LIST WINDOW -->
+        <div id="cpu-load-window" class="save-popup mod-hidden">
+            <div class="mod-box" id="cpu-load-box">
+                <h1>Plugin CPU Usage<button type="button" id="cpu-load-info" class="cpu-load-info" title="What do these numbers mean?" aria-expanded="false">i</button></h1>
+                <p id="cpu-load-summary" class="cpu-load-summary"></p>
+                <div id="cpu-load-list"></div>
+                <div id="cpu-load-help" class="cpu-load-help mod-hidden">
+                    <p>
+                        <b>cpu</b> is the worst single audio cycle that plugin has been seen
+                        to use, as a share of the cycle. A peak, not an average: a plugin that
+                        usually costs 5% and occasionally costs 60% is the one that drops audio,
+                        and an average hides that. Peaks only ever climb &mdash; <b>Reset peaks</b>
+                        clears them and re-ranks the list.
+                    </p><p>
+                        <b>effect on the audio cycle</b> is a different question. A plugin cannot
+                        start until its input arrives, so the cycle is only as long as the longest
+                        chain of plugins waiting on each other &mdash; the <b>critical path</b>.
+                        Plugins off that chain run alongside something slower and finish early, so
+                        making them cheaper buys nothing; their <b>spare</b> is how much more they
+                        could use before they became the longest chain themselves.
+                    </p><p>
+                        So the most expensive plugin is often not the one to remove. Two caveats:
+                        the chain total adds up peaks that rarely happen in the same cycle, so it
+                        is a worst case rather than a prediction and will read higher than the CPU
+                        meter; and work a plugin hands to a background thread is not counted here.
+                    </p>
+                </div>
+                <div class="actions">
+                    <button type="button" class="js-reset-peaks">Reset peaks</button>
+                    <button class="js-close">Close</button>
+                </div>
+            </div>
+        </div>
+
         <div id="midi-ports-window" class="save-popup mod-hidden">
             <div class="mod-box" id="midi-ports-box">
                 <h1>MIDI Ports List</h1>
@@ -730,6 +907,7 @@ $('document').ready(function() {
     <!-- MAIN MENU-->
     <div id="main-menu" class="mod-init-hidden">
         <div id="mod-plugins" class="icon selected" data-message="Constructor"></div>
+        <div id="performance-trigger" class="icon" data-message="Performance"></div>
         <div id="mod-pedalboard" class="icon" data-message="Pedalboards Library"></div>
         <div id="mod-bank" class="icon" data-message="Banks"></div>
         <div id="mod-file-manager" class="icon" data-message="File Manager"></div>
@@ -738,10 +916,10 @@ $('document').ready(function() {
         <div id="patchstorage" class="icon" data-message="Patchstorage"></div>
         <div id="banks-saving">Auto saving banks...</div>
         <div id="mod-update" class="status icon"></div>
-        <div id="blokas-update" class="status icon mod-hidden"></div>
         <div id="mod-status" class="status icon mod-hidden"></div>
         <div id="mod-devices" class="status icon"></div>
         <div id="mod-settings" class="status icon mod-settings" data-message="Go to settings screen"></div>
+        <div id="mod-report" class="icon" title="Report a problem with this release">Report a problem</div>
         <div id="mod-ram" class="icon">
             <div class="progress" id="ram-bar" style="width: 100%;">
                 <div class="bar"></div> <!-- not sure if this is needed -->
@@ -846,24 +1024,29 @@ $('document').ready(function() {
 
             <div class="filter clearfix">
                 <h2>Filter</h2>
-                <div class="control-group">
-                    <input type="checkbox" name="installed" id="cloud-plugins-installed" />
-                    <label for="cloud-plugins-installed">Installed only</label>
+                <div class="control-group filter-segments" id="cloud-plugins-install-filter">
+                    <input type="radio" name="install-filter" value="all" id="cloud-plugins-install-all" checked />
+                    <label for="cloud-plugins-install-all">All</label>
+                    <input type="radio" name="install-filter" value="installed" id="cloud-plugins-install-installed" />
+                    <label for="cloud-plugins-install-installed">Installed</label>
+                    <input type="radio" name="install-filter" value="non-installed" id="cloud-plugins-install-non-installed" />
+                    <label for="cloud-plugins-install-non-installed">Not installed</label>
                 </div>
-                <div class="control-group">
-                    <input type="checkbox" name="non-installed" id="cloud-plugins-non-installed" />
-                    <label for="cloud-plugins-non-installed">Non-Installed only</label>
+                <div class="control-group filter-segments mod-hidden" id="cloud-plugins-release-filter">
+                    <input type="radio" name="release-filter" value="official" id="cloud-plugins-release-official" checked />
+                    <label for="cloud-plugins-release-official">Official</label>
+                    <input type="radio" name="release-filter" value="beta" id="cloud-plugins-release-beta" />
+                    <label for="cloud-plugins-release-beta">Beta</label>
+                    <input type="radio" name="release-filter" value="both" id="cloud-plugins-release-both" />
+                    <label for="cloud-plugins-release-both">Both</label>
                 </div>
-                <div class="control-group mod-hidden">
-                    <div class="switch" id="cloud-plugins-source">
-                      <input type="radio" id="cloud-radio-official" name="plugins-source" value="official" checked="checked">
-                      <label for="official">Official</label>
-                      <input type="radio" id="cloud-radio-labs" name="plugins-source" value="labs">
-                      <label for="labs">Labs</label>
-                      <span class="toggle-outside">
-                        <span class="toggle-inside"></span>
-                      </span>
-                    </div>
+                <div class="control-group filter-segments" id="cloud-plugins-price-filter">
+                    <input type="radio" name="price-filter" value="free" id="cloud-plugins-price-free" />
+                    <label for="cloud-plugins-price-free">Free</label>
+                    <input type="radio" name="price-filter" value="paid" id="cloud-plugins-price-paid" />
+                    <label for="cloud-plugins-price-paid">Paid</label>
+                    <input type="radio" name="price-filter" value="both" id="cloud-plugins-price-both" checked />
+                    <label for="cloud-plugins-price-both">Both</label>
                 </div>
                 <ul class="categories list list-unstyled">
                     <li id="cloud-plugin-tab-All">All</li>
@@ -890,11 +1073,6 @@ $('document').ready(function() {
 
             <div class="cloud-plugins clearfix js-cloud-plugins">
               <div id="cloudplugin-results-wrapper">
-				    <div class="featured-plugins">
-					  <h2>Featured plugins</h2>
-					  <div class="carousel"></div>
-					</div>
-					<h2>Filtered results</h2>
                     <div id="cloud-plugin-content-All" class="plugins-wrapper"></div>
                     <div id="cloud-plugin-content-ControlVoltage" class="plugins-wrapper"></div>
                     <div id="cloud-plugin-content-Delay" class="plugins-wrapper"></div>
@@ -992,6 +1170,43 @@ $('document').ready(function() {
         </div>
     </div>
     <!-- END PATCHSTORAGE -->
+    <!-- PERFORMANCE VIEW -->
+    <div id="performance" class="mod-hidden mod-init-hidden">
+        <div class="box clearfix">
+            <header>
+                <h1 id="performance-title" class="bottom top">
+                    {{fulltitle}}
+                </h1>
+                <div class="actions alignright">
+                    <i id="performance-filter-visibility" class="mod-hidden view-filter icon-eye-off"></i>
+                    <button id="performance-save-button" class="mod-hidden js-save">Save</button>
+                    <button id="performance-design-button" class="button js-settings"></button>
+                    <span id="performance-fullscreen" class="fullscreen-toggle" title="Controls full screen">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
+                            <path class="leave" d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>
+                        </svg>
+                    </span>
+                </div>
+            </header>
+            <div class="fullscreen-strip"></div>
+            <div class="current-plugin">
+                <span class="go previous" title="Previous plugin">&lsaquo;</span>
+                <img alt="">
+                <div class="what">
+                    <span class="name"></span>
+                    <span class="position"></span>
+                </div>
+                <span class="go next" title="Next plugin">&rsaquo;</span>
+            </div>
+            <div class="fullscreen-hint">Swipe here or tap the arrows to change plugin</div>
+            <div class="remote clearfix">
+                <div class="js-performance js-performance-plugins"></div>
+                <div class="js-performance js-performance-plugin-settings"></div>
+            </div>
+        </div>
+    </div>
+    <!-- END PERFORMANCE VIEW -->
 
     <!-- PEDALBOARDS LIBRARY -->
     <div id="pedalboards-library" class="mod-hidden mod-init-hidden">
@@ -1008,6 +1223,7 @@ $('document').ready(function() {
                     <img style="width: 1.2em; height: 1.2em; opacity: 0.6; vertical-align: middle;" src="img/icons/25/language.png" alt=""/>
                     <span style="vertical-align: middle;">Browse Online Pedalboards</span>
                 </a>
+                <span class="js-import pedalboard-file-import icon-upload" title="Import a .modpedalboard file"></span>
                 <span class="view-modes">
                   <i id="view-mode-grid" class="view-mode icon-th-1"></i>
                   <i id="view-mode-list" class="view-mode icon-th-list"></i>
@@ -1221,6 +1437,23 @@ $('document').ready(function() {
     </div>
     <!-- TRANSPORT BOX -->
 
+    <!-- INPUT BOX WINDOW -->
+    <div id="input-box" class="input-box-popup mod-hidden">
+        <div class="mod-box">
+            <h1 class="pull-left">Edit</h1><span class="js-cancel close">&times;</span>
+            <form class="bottom">
+                <div class="clearfix"></div>
+                <div class="controls">
+                    <input type="text" class="form-control"/>
+                </div>
+                <div class="controls actions">
+                    <button class="js-cancel btn btn-danger">Cancel</button>
+                    <button class="js-done btn btn-success">Ok</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    <!-- END SAVE INOUT BOX WINDOW -->
 <!-- END WRAPPER -->
 </div>
 

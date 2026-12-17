@@ -58,11 +58,19 @@ $.ajaxTransport("+binary", function(options, originalOptions, jqXHR){
 var isInstallingPackage = false
 
 function SimpleTransference(from, to, options) {
-    this.origin = from.replace(/\/?$/, '/')
-    this.destination = to.replace(/\/?$/, '/')
     this.options = $.extend({ from_args: {},
-                              to_args: {}
+                              to_args: {},
+                              // Package installs use directory URLs. File URLs
+                              // (a Tone3000 model_url, often signed) must be fetched as given.
+                              rawUrls: false
                             }, options)
+    if (this.options.rawUrls) {
+        this.origin = from
+        this.destination = to
+    } else {
+        this.origin = from.replace(/\/?$/, '/')
+        this.destination = to.replace(/\/?$/, '/')
+    }
 
     this.request = null;
 
@@ -157,20 +165,16 @@ function SimpleTransference(from, to, options) {
 
     this.abort = function (error) {
         isInstallingPackage = false
-        for (var i in self.requests) {
-            self.requests[i].abort()
+        // abort the in-flight request, if any (a no-op on one that already completed)
+        if (self.request != null) {
+            self.request.abort()
+            self.request = null
         }
         self.reportError(error)
     }
 
-    this.endRequest = function (request, xis, ypis) {
-        var i = self.requests.indexOf(request)
-        if (i >= 0)
-            self.requests.splice(i, 1)
-    }
-
     this.release = function () {
-        for (attr in this) {
+        for (var attr in this) {
             delete this[attr]
         }
     }
