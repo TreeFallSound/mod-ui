@@ -180,6 +180,13 @@ class HostMidiWiringTest(unittest.TestCase):
 
         self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
 
+    def test_midi_through_feeds_mod_host_after_a_switch(self):
+        self.board("/synth", [("midi_capture_2", LK)], [])
+        self.load("/synth")
+        self.plug("system:midi_capture_1", "alsa_pcm:Midi-Through/midi_capture_1")
+
+        self.assertIn(("system:midi_capture_1", "mod-host:midi_in"), self.jack.edges)
+
     def test_checked_device_plugged_in_feeds_mod_host(self):
         self.board("/synth", [("midi_capture_2", LK)], [])
         self.load("/synth")

@@ -665,10 +665,12 @@ class Host(object):
                 IOLoop.instance().call_later(
                     0.5, self._handle_port_appeared, name, isOutput, retries - 1)
             return
+        # pi-stomp sends its footswitch MIDI through Midi Through, which has no checkbox.
+        through = alias.startswith("alsa_pcm:Midi-Through/")
         alias = midi_port_alias_to_name(alias, True)
 
         if not isOutput:
-            if name.startswith("system:midi_capture_") and not any(alias in a.split(";") for _, a, _ in self.midiports):
+            if name.startswith("system:midi_capture_") and not through and not any(alias in a.split(";") for _, a, _ in self.midiports):
                 self._disconnect_hw_port_from_host_midi_in(name)
             else:
                 connect_jack_ports(name, "mod-host:midi_in")
