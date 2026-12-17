@@ -203,6 +203,21 @@ class HostMidiWiringTest(unittest.TestCase):
 
         self.assertEqual({a for a, b in self.jack.edges if b == "mod-host:midi_in"}, {"ttymidi:MIDI_in"})
 
+    def test_switch_back_from_aggregated_cuts_unchecked_devices(self):
+        self.board("/synth", [("MIDI_in", "Serial")], [])
+        self.boards["/synth"]['hardware']['midi_outs'] = [{'symbol': 'MIDI_out', 'name': 'Serial'}]
+        self.jack.ports["system:midi_capture_3"] = (UM, False)
+        self.load("/synth")
+        self.assertEqual(self.host.midiports[0][0], "system:MIDI_in;system:MIDI_out")
+
+        self.host.set_midi_devices_change_mode(True)
+        self.jack.edges.add(("system:midi_capture_3", "mod-host:midi_in"))  # mod-host reconnect on leaving aggregated
+        self.host.set_midi_devices_change_mode(False)
+        self.host.set_midi_devices_separated(["system:MIDI_in;system:MIDI_out"])
+
+        self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+        self.assertEqual([p[0] for p in self.host.midiports], ["system:MIDI_in;system:MIDI_out"])
+
     def test_device_checked_again_feeds_mod_host(self):
         self.jack.ports["system:midi_capture_3"] = (UM, False)
         self.board("/synth", [], [])

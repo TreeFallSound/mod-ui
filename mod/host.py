@@ -7609,7 +7609,8 @@ _:b%i
     # Will remove or add new JACK ports (in mod-ui) as needed
     def set_midi_devices_separated(self, newDevs):
         def add_port(name, title, isOutput):
-            index = int(name[-1])
+            tail = name.rsplit("_", 1)[-1]
+            index = int(tail) if tail.isdigit() else 0
             title = title.replace("-","_").replace(" ","_")
 
             if name.startswith("nooice"):
