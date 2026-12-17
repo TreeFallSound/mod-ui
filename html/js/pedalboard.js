@@ -1538,18 +1538,13 @@ JqueryClass('pedalboard', {
             }
         }
 
-        // move plugins
+        // move plugins: only a left or top shift moves one. The zoomed position() is not the
+        // stored position, so testing against it sent a move, an edit, for every plugin on load.
         for (instance in plugins) {
             plugin = plugins[instance]
-            if (!plugin.position) continue
-            pos = plugin.position()
-            old_x = Math.round(pos.left / scale)
-            old_y = Math.round(pos.top / scale)
+            if (!plugin.position || (!left && !top)) continue
             x = parseInt(plugin.css('left')) + left
             y = parseInt(plugin.css('top')) + top
-            if (old_x == x && old_y == y) {
-                continue
-            }
             plugin.animate({
                 left: x,
                 top: y

@@ -629,6 +629,15 @@ $('document').ready(function() {
             return
         }
 
+        // Follows edits from every client, the pedal included; finishLoading applies it after a load.
+        if (cmd == "pedalboard_edited") {
+            modified = parseInt(data) != 0
+            if (!pb_loading) {
+                desktop.setPedalboardAsModified(modified)
+            }
+            return
+        }
+
         if (cmd == "loading_end") {
             var parts      = data.split(" ", 2)
             var snapshotId = parseInt(parts[0])

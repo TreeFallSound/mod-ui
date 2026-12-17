@@ -159,11 +159,13 @@ class Session(object):
     # Add a new plugin, starts enabled (ie, not bypassed)
     def web_add(self, instance, uri, x, y, callback):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.add_plugin(instance, uri, x, y, callback)
 
     # Remove a plugin
     def web_remove(self, instance, callback):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.remove_plugin(instance, callback)
 
     # Address a plugin parameter
@@ -179,6 +181,7 @@ class Session(object):
             'momentary': momentary,
             'operational_mode': operational_mode,
         }
+        self.host.mark_edited(False)
         self.host.address(instance, portsymbol, actuator_uri, label, minimum, maximum, value, steps, extras, callback)
 
     def web_set_sync_mode(self, mode, callback):
@@ -188,6 +191,7 @@ class Session(object):
     # We use ":bypass" symbol for on/off state
     def pi_stomp_parameter_set(self, port, value, callback):
         instance, portsymbol = port.rsplit("/",1)
+        self.host.mark_edited(True)
         if portsymbol == ":bypass":
             bvalue = value >= 0.5
             self.host.bypass(instance, bvalue, callback)
@@ -197,11 +201,13 @@ class Session(object):
     # Connect 2 ports
     def web_connect(self, port_from, port_to, callback):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.connect(port_from, port_to, callback)
 
     # Disconnect 2 ports
     def web_disconnect(self, port_from, port_to, callback):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.disconnect(port_from, port_to, callback)
 
     # Save the current pedalboard
@@ -336,6 +342,11 @@ class Session(object):
     # Set a plugin parameter
     # We use ":bypass" symbol for on/off state
     def ws_parameter_set(self, port, value, ws):
+        self.host.mark_edited(True)
+        self.ws_parameter_perform(port, value, ws)
+
+    # Same as ws_parameter_set, but a performance (a blend pedal sweep): not an edit
+    def ws_parameter_perform(self, port, value, ws):
         instance, portsymbol = port.rsplit("/",1)
 
         if portsymbol == ":bypass":
@@ -351,6 +362,7 @@ class Session(object):
         self.host.patch_get(instance, uri, None)
 
     def ws_patch_set(self, instance, uri, valuetype, valuedata, ws):
+        self.host.mark_edited(True)
         writable = self.host.patch_set(instance, uri, valuedata, None)
         self.msg_callback_broadcast("patch_set %s %d %s %c %s" % (instance,
                                                                   1 if writable else 0,
@@ -359,23 +371,27 @@ class Session(object):
     # Set a plugin block position within the canvas
     def ws_plugin_position(self, instance, x, y, ws):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.set_position(instance, x, y)
         self.msg_callback_broadcast("plugin_pos %s %d %d" % (instance, x, y), ws)
 
     # Set a plugin user label
     def ws_plugin_label(self, instance, label, ws):
         self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.set_label(instance, label)
         self.msg_callback_broadcast("plugin_label %s %s" % (instance, label.replace(" ", "_")), ws)
 
     # Set a plugin visibility on the performance view
     def ws_performance_plugin_visibility(self, instance, visible, ws):
         #self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.set_performance_plugin_visibility(instance, visible)
         self.msg_callback_broadcast("performance_plugin_visibility %s %d" % (instance, int(visible)), ws)
 
     def ws_performance_plugin_index(self, instance, index, ws):
         #self.screenshot_needed = True
+        self.host.mark_edited(False)
         self.host.set_performance_plugin_index(instance, index)
         self.msg_callback_broadcast("performance_plugin_index %s %d" % (instance, index), ws)
 

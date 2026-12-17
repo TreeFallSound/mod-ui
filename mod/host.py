@@ -322,6 +322,48 @@ class Host(object):
     HMI_SNAPSHOTS_2      = 0 - (HMI_SNAPSHOTS_OFFSET + 1)
     HMI_SNAPSHOTS_3      = 0 - (HMI_SNAPSHOTS_OFFSET + 2)
 
+    # pedalboard_modified is set by any change, a performance included.
+    # pedalboard_edited and snapshot_edited are set only by a change a client made as an edit:
+    # the board, or the live values against the current snapshot, differ from what is saved.
+    @property
+    def pedalboard_modified(self):
+        return self._pedalboard_modified
+
+    @pedalboard_modified.setter
+    def pedalboard_modified(self, value):
+        if self._pedalboard_modified != value:
+            self._pedalboard_modified = value
+            self.msg_callback("pedalboard_modified %d" % int(value))
+
+    @property
+    def pedalboard_edited(self):
+        return self._pedalboard_edited
+
+    @pedalboard_edited.setter
+    def pedalboard_edited(self, value):
+        if self._pedalboard_edited != value:
+            self._pedalboard_edited = value
+            self.msg_callback("pedalboard_edited %d" % int(value))
+
+    @property
+    def snapshot_edited(self):
+        return self._snapshot_edited
+
+    @snapshot_edited.setter
+    def snapshot_edited(self, value):
+        if self._snapshot_edited != value:
+            self._snapshot_edited = value
+            self.msg_callback("snapshot_edited %d" % int(value))
+
+    def mark_edited(self, snapshot):
+        self.pedalboard_edited = True
+        if snapshot:
+            self.snapshot_edited = True
+
+    def clear_edited(self):
+        self.pedalboard_edited = False
+        self.snapshot_edited = False
+
     def __init__(self, hmi, prefs, msg_callback):
         self.hmi = hmi
         self.prefs = prefs
@@ -384,7 +426,9 @@ class Host(object):
         self.hasSerialMidiOut = False
         self.first_pedalboard    = True
         self.pedalboard_empty    = True
-        self.pedalboard_modified = False
+        self._pedalboard_modified = False
+        self._pedalboard_edited   = False
+        self._snapshot_edited     = False
         self.pedalboard_name     = ""
         self.pedalboard_path     = ""
         self.pedalboard_size     = [0,0]
@@ -1795,6 +1839,7 @@ class Host(object):
                 pluginData['ports'][portsymbol] = value
 
             self.pedalboard_modified = True
+            self.pedalboard_edited = True
             pluginData['addressings'][portsymbol] = self.addressings.add_midi(instance_id,
                                                                               portsymbol,
                                                                               channel, controller,
@@ -2079,6 +2124,8 @@ class Host(object):
                                                            self.transport_sync))
         websocket.write_message("truebypass %i %i" % (self.last_true_bypass_left, self.last_true_bypass_right))
         websocket.write_message("loading_start %d %d" % (int(self.pedalboard_empty), int(self.pedalboard_modified)))
+        websocket.write_message("pedalboard_edited %d" % int(self.pedalboard_edited))
+        websocket.write_message("snapshot_edited %d" % int(self.snapshot_edited))
         websocket.write_message("size %d %d" % (self.pedalboard_size[0], self.pedalboard_size[1]))
         self.send_newer_format_notice(websocket.write_message, self.pedalboard_format_version)
 
@@ -2378,6 +2425,7 @@ class Host(object):
 
         self.pedalboard_empty    = True
         self.pedalboard_modified = False
+        self.clear_edited()
         self.pedalboard_name     = ""
         self.pedalboard_path     = ""
         self.pedalboard_size     = [0,0]
@@ -2951,6 +2999,8 @@ class Host(object):
         path     = self.pedalboard_path
         empty    = self.pedalboard_empty
         modified = self.pedalboard_modified
+        pb_edited = self.pedalboard_edited
+        ss_edited = self.snapshot_edited
         version  = self.pedalboard_version
         bank_id  = self.bank_id
         last_bank_id, last_path = get_last_bank_and_pedalboard()
@@ -2973,6 +3023,8 @@ class Host(object):
                 self.pedalboard_path     = path
                 self.pedalboard_empty    = empty
                 self.pedalboard_modified = modified
+                self.pedalboard_edited   = pb_edited
+                self.snapshot_edited     = ss_edited
                 self.pedalboard_version  = version
                 self.bank_id             = bank_id
 
@@ -3596,6 +3648,8 @@ class Host(object):
 
         self.addressings.load_current(used_actuators, skippedPort, True, from_hmi, abort_catcher)
 
+        if not is_hmi_snapshot:
+            self.snapshot_edited = False
 
 
         if not is_hmi_snapshot:
@@ -4057,6 +4111,8 @@ class Host(object):
 
         self.msg_callback("loading_end %d %s" % (self.current_pedalboard_snapshot_id, pb['title']))
 
+        self.clear_edited()
+
         if isDefault:
             self.pedalboard_empty    = True
             self.pedalboard_modified = False
@@ -4219,6 +4275,7 @@ class Host(object):
             return
         self.pedalboard_teleports = teleports
         self.pedalboard_modified = True
+        self.pedalboard_edited = True
 
     def load_pb_plugins(self, plugins, instances, rinstances, motos):
         for p in plugins:
@@ -4490,10 +4547,14 @@ class Host(object):
             os.mkdir(bundlepath)
             self.pedalboard_path = bundlepath
 
+        # Unlike upstream, a save also captures the current snapshot: load applies it over the main file.
+        self.snapshot_save()
+
         # save ttl
         self.pedalboard_name     = title
         self.pedalboard_empty    = False
         self.pedalboard_modified = False
+        self.clear_edited()
         self.save_state_to_ttl(bundlepath, title, titlesym)
         save_last_bank_and_pedalboard(0, bundlepath)
 
@@ -6858,6 +6919,7 @@ _:b%i
                     logging.exception(e)
 
         self.pedalboard_modified = False
+        self.clear_edited()
         self.addressings.load_current(used_actuators, (None, None), False, True, abort_catcher)
 
         callback(True)

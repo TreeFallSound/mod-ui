@@ -20,6 +20,8 @@ jobs:
           python-version: '3.11'
       - name: Check that the server files parse
         run: make compile
+      - name: Install what the Python tests import
+        run: make py-deps
       - name: Run the Python tests
         run: make test-py
 
