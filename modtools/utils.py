@@ -550,6 +550,7 @@ class JackData(Structure):
 JackBufSizeChanged = CFUNCTYPE(None, c_uint)
 JackPortAppeared = CFUNCTYPE(None, c_char_p, c_bool)
 JackPortDeleted = CFUNCTYPE(None, c_char_p)
+JackMidiInConnected = CFUNCTYPE(None, c_char_p)
 TrueBypassStateChanged = CFUNCTYPE(None, c_bool, c_bool)
 CvExpInputModeChanged = CFUNCTYPE(None, c_bool)
 
@@ -726,6 +727,9 @@ utils.get_master_volume.restype  = c_float
 
 utils.set_util_callbacks.argtypes = (JackBufSizeChanged, JackPortAppeared, JackPortDeleted, TrueBypassStateChanged)
 utils.set_util_callbacks.restype  = None
+
+utils.set_midi_in_connected_callback.argtypes = (JackMidiInConnected,)
+utils.set_midi_in_connected_callback.restype  = None
 
 utils.set_extra_util_callbacks.argtypes = (CvExpInputModeChanged,)
 utils.set_extra_util_callbacks.restype  = None
@@ -1067,6 +1071,14 @@ def set_util_callbacks(bufSizeChanged, portAppeared, portDeleted, trueBypassChan
     portDeletedCb       = JackPortDeleted(portDeleted)
     trueBypassChangedCb = TrueBypassStateChanged(trueBypassChanged)
     utils.set_util_callbacks(bufSizeChangedCb, portAppearedCb, portDeletedCb, trueBypassChangedCb)
+
+global midiInConnectedCb
+midiInConnectedCb = None
+
+def set_midi_in_connected_callback(midiInConnected):
+    global midiInConnectedCb
+    midiInConnectedCb = JackMidiInConnected(midiInConnected)
+    utils.set_midi_in_connected_callback(midiInConnectedCb)
 
 # ------------------------------------------------------------------------------------------------------------
 # special case until HMI<->system comm is not in place yet

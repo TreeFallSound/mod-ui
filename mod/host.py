@@ -155,7 +155,7 @@ from modtools.utils import (
     has_midi_beat_clock_sender_port, has_duox_split_spdif,
     connect_jack_ports, connect_jack_midi_output_ports, disconnect_jack_ports, disconnect_all_jack_ports,
     set_truebypass_value, get_master_volume,
-    set_util_callbacks, set_extra_util_callbacks, kPedalboardTimeAvailableBPB,
+    set_util_callbacks, set_midi_in_connected_callback, set_extra_util_callbacks, kPedalboardTimeAvailableBPB,
     kPedalboardTimeAvailableBPM, kPedalboardTimeAvailableRolling,
     PerformancePluginInfo
 )
@@ -528,6 +528,7 @@ class Host(object):
                            self.jack_port_appeared,
                            self.jack_port_deleted,
                            self.true_bypass_changed)
+        set_midi_in_connected_callback(self.jack_midi_in_connected)
         set_extra_util_callbacks(self.cv_exp_mode_changed)
 
         # Setup addressing callbacks
@@ -665,10 +666,13 @@ class Host(object):
                 IOLoop.instance().call_later(
                     0.5, self._handle_port_appeared, name, isOutput, retries - 1)
             return
-        alias = midi_port_alias_to_name(alias, True)
-
         if not isOutput:
-            connect_jack_ports(name, "mod-host:midi_in")
+            if self._feeds_mod_host(name, alias):
+                connect_jack_ports(name, "mod-host:midi_in")
+            else:
+                self._disconnect_hw_port_from_host_midi_in(name)
+
+        alias = midi_port_alias_to_name(alias, True)
 
         if name.startswith("system:"):
             self._move_absent_midi_port(name, alias)
@@ -4019,6 +4023,9 @@ class Host(object):
             if symbol in curmidisymbols:
                 continue
             self.msg_callback("add_hw_port /graph/%s midi 1 %s %i" % (symbol, name.replace(" ","_"), index))
+
+        if not self.midi_aggregated_mode:
+            self._disconnect_unwanted_hw_midi_ports()
 
         instances = {
             PEDALBOARD_INSTANCE: (PEDALBOARD_INSTANCE_ID, PEDALBOARD_URI)
@@ -7570,10 +7577,64 @@ _:b%i
             self.remove_port_from_connections(self.midi_loopback_port)
             self.msg_callback("remove_hw_port /graph/midi_loopback")
 
+    def _feeds_mod_host(self, name, alias):
+        if not name.startswith("system:midi_capture_"):
+            return True
+        # pi-stomp sends its footswitch MIDI through Midi Through, which has no checkbox.
+        if alias.startswith("alsa_pcm:Midi-Through/"):
+            return True
+        alias = midi_port_alias_to_name(alias, True)
+        return any(alias in a.split(";") for _, a, _ in self.midiports)
+
+    # mod-host connects a hardware MIDI port to its midi_in on its own, some time after the
+    # port appears, so a cut made when the port appeared can come too early.
+    def jack_midi_in_connected(self, name):
+        self._handle_midi_in_connected(charPtrToString(name), retries=6)
+
+    def _handle_midi_in_connected(self, name, retries):
+        if self.midi_aggregated_mode:
+            return
+        alias = get_jack_port_alias(name)
+        if not alias:
+            if retries > 0:
+                IOLoop.instance().call_later(0.5, self._handle_midi_in_connected, name, retries - 1)
+            return
+        if not self._feeds_mod_host(name, alias):
+            self._disconnect_hw_port_from_host_midi_in(name)
+
+    # mod-host connects every physical MIDI capture port straight to its own midi_in on
+    # appearance (see ConnectToAllHardwareMIDIPorts/PortRegistration in mod-host), and
+    # mod-midi-merger appears to do the same for its own input -- neither has any concept
+    # of a device being excluded via our ports list, so an unchecked device must be
+    # disconnected after the fact rather than never connected in the first place.
+    def _disconnect_hw_port_from_host_midi_in(self, name):
+        disconnect_jack_ports(name, "mod-host:midi_in")
+        disconnect_jack_ports(name, "mod-midi-merger:in")
+
+    # Sweep every currently present hardware MIDI capture port and undo the host's/merger's
+    # auto-connect for any that aren't in the current enabled set. Needed at startup/load
+    # time because that auto-connect already ran before we ever get a chance to react to it.
+    # mod-host also connects them all on a switch back from aggregated mode.
+    def _disconnect_unwanted_hw_midi_ports(self, checked=()):
+        enabled = set()
+        for port_symbol, _alias, _conns in self.midiports:
+            enabled.add(port_symbol.split(";", 1)[0] if ";" in port_symbol else port_symbol)
+
+        for name in get_jack_hardware_ports(False, False):
+            # ttymidi is physical too, but serial MIDI has no checkbox: it stays connected.
+            if not name.startswith("system:midi_capture_"):
+                continue
+            if name not in enabled:
+                self._disconnect_hw_port_from_host_midi_in(name)
+            elif name in checked:
+                # A sweep may have cut it before.
+                connect_jack_ports(name, "mod-host:midi_in")
+
     # Will remove or add new JACK ports (in mod-ui) as needed
     def set_midi_devices_separated(self, newDevs):
         def add_port(name, title, isOutput):
-            index = int(name[-1])
+            tail = name.rsplit("_", 1)[-1]
+            index = int(tail) if tail.isdigit() else 0
             title = title.replace("-","_").replace(" ","_")
 
             if name.startswith("nooice"):
@@ -7615,9 +7676,11 @@ _:b%i
             self.midiports.pop(i)
 
         # add
+        checked = []
         for port_symbol in newDevs:
             if port_symbol in midiportIds:
                 continue
+            checked.append(port_symbol.split(";",1)[0])
 
             if ";" in port_symbol:
                 inp, outp = port_symbol.split(";",1)
@@ -7632,6 +7695,8 @@ _:b%i
                 add_port(port_symbol, title, False)
 
             self.midiports.append([port_symbol, title, []])
+
+        self._disconnect_unwanted_hw_midi_ports(checked)
 
     def get_jack_source_port_name(self, actuator):
         if actuator.startswith(HW_CV_PREFIX):
