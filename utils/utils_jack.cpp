@@ -40,6 +40,9 @@ static std::vector<std::string> gRegisteredPorts;
 static std::mutex gPortUnregisterMutex;
 static std::vector<std::string> gUnregisteredPorts;
 
+static std::mutex gMidiInConnectMutex;
+static std::vector<std::string> gMidiInConnectedPorts;
+
 #ifdef HAVE_ALSA
 static snd_mixer_t* gAlsaMixer = nullptr;
 static snd_mixer_elem_t* gAlsaControlLeft  = nullptr;
@@ -54,6 +57,7 @@ static JackBufSizeChanged     jack_bufsize_changed_cb = nullptr;
 static JackPortAppeared       jack_port_appeared_cb   = nullptr;
 static JackPortDeleted        jack_port_deleted_cb    = nullptr;
 static TrueBypassStateChanged true_bypass_changed_cb  = nullptr;
+static JackMidiInConnected    jack_midi_in_connected_cb = nullptr;
 #ifdef HAVE_ALSA
 static CvExpInputModeChanged  cv_exp_mode_changed_cb  = nullptr;
 #endif
@@ -75,6 +79,44 @@ static int JackBufSize(jack_nframes_t frames, void*)
 {
     gNewBufSize = frames;
     return 0;
+}
+
+// mod-host connects every hardware MIDI capture port to its midi_in. Report each such
+// connection, so that mod-ui can undo it for a device that is not checked.
+static void JackPortConnect(jack_port_id_t a, jack_port_id_t b, int connect, void*)
+{
+    if (gClient == nullptr || connect == 0 || jack_midi_in_connected_cb == nullptr)
+        return;
+
+    const jack_port_t* const portA = jack_port_by_id(gClient, a);
+    const jack_port_t* const portB = jack_port_by_id(gClient, b);
+
+    if (portA == nullptr || portB == nullptr)
+        return;
+
+    const char* const nameA = jack_port_name(portA);
+    const char* const nameB = jack_port_name(portB);
+
+    if (nameA == nullptr || nameB == nullptr)
+        return;
+
+    const char* source;
+
+    if (strcmp(nameB, "mod-host:midi_in") == 0)
+        source = nameA;
+    else if (strcmp(nameA, "mod-host:midi_in") == 0)
+        source = nameB;
+    else
+        return;
+
+    if (strncmp(source, "system:midi_capture_", 20) != 0)
+        return;
+
+    const std::string portName(source);
+    const std::lock_guard<std::mutex> clg(gMidiInConnectMutex);
+
+    if (std::find(gMidiInConnectedPorts.begin(), gMidiInConnectedPorts.end(), portName) == gMidiInConnectedPorts.end())
+        gMidiInConnectedPorts.push_back(portName);
 }
 
 static void JackPortRegistration(jack_port_id_t port_id, int reg, void*)
@@ -215,6 +257,7 @@ bool init_jack(void)
 
     jack_set_buffer_size_callback(client, JackBufSize, nullptr);
     jack_set_port_registration_callback(client, JackPortRegistration, nullptr);
+    jack_set_port_connect_callback(client, JackPortConnect, nullptr);
     jack_set_xrun_callback(client, JackXRun, nullptr);
     jack_on_shutdown(client, JackShutdown, nullptr);
 
@@ -323,6 +366,21 @@ JackData* get_jack_data(bool withTransport)
                     jack_port_appeared_cb(portName.c_str(), isOutput);
                 }
             }
+
+            localPorts.clear();
+        }
+
+        if (jack_midi_in_connected_cb != nullptr)
+        {
+            {
+                const std::lock_guard<std::mutex> clg(gMidiInConnectMutex);
+
+                if (gMidiInConnectedPorts.size() > 0)
+                    gMidiInConnectedPorts.swap(localPorts);
+            }
+
+            for (const std::string& portName : localPorts)
+                jack_midi_in_connected_cb(portName.c_str());
 
             localPorts.clear();
         }
@@ -828,6 +886,11 @@ void set_util_callbacks(JackBufSizeChanged bufSizeChanged,
     true_bypass_changed_cb  = trueBypassChanged;
 }
 
+
+void set_midi_in_connected_callback(JackMidiInConnected midiInConnected)
+{
+    jack_midi_in_connected_cb = midiInConnected;
+}
 
 void set_extra_util_callbacks(CvExpInputModeChanged cvExpInputModeChanged)
 {

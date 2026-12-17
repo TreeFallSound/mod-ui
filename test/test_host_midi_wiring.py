@@ -180,6 +180,38 @@ class HostMidiWiringTest(unittest.TestCase):
 
         self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
 
+    def mod_host_connects(self, port):
+        self.jack.edges.add((port, "mod-host:midi_in"))
+        self.host.jack_midi_in_connected(port)
+
+    def test_unchecked_device_is_cut_when_mod_host_connects_after_plug_in(self):
+        self.board("/synth", [("midi_capture_2", LK)], [])
+        self.load("/synth")
+        self.plug("system:midi_capture_3", UM)
+        self.mod_host_connects("system:midi_capture_3")
+
+        self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+
+    def test_checked_device_and_midi_through_stay_when_mod_host_connects(self):
+        self.board("/synth", [("midi_capture_2", LK)], [])
+        self.load("/synth")
+        self.plug("system:midi_capture_3", LK)
+        self.plug("system:midi_capture_1", "alsa_pcm:Midi-Through/midi_capture_1")
+        self.mod_host_connects("system:midi_capture_3")
+        self.mod_host_connects("system:midi_capture_1")
+
+        self.assertIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+        self.assertIn(("system:midi_capture_1", "mod-host:midi_in"), self.jack.edges)
+
+    def test_connection_in_aggregated_mode_is_left_alone(self):
+        self.board("/synth", [], [])
+        self.load("/synth")
+        self.host.midi_aggregated_mode = True
+        self.jack.ports["system:midi_capture_3"] = (UM, False)
+        self.mod_host_connects("system:midi_capture_3")
+
+        self.assertIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+
     def test_midi_through_feeds_mod_host_after_a_switch(self):
         self.board("/synth", [("midi_capture_2", LK)], [])
         self.load("/synth")

@@ -363,6 +363,7 @@ typedef struct {
 typedef void (*JackBufSizeChanged)(unsigned bufsize);
 typedef void (*JackPortAppeared)(const char* name, bool isOutput);
 typedef void (*JackPortDeleted)(const char* name);
+typedef void (*JackMidiInConnected)(const char* name);
 typedef void (*TrueBypassStateChanged)(bool left, bool right);
 typedef void (*CvExpInputModeChanged)(bool expPedalMode);
 
@@ -482,6 +483,9 @@ MOD_API void set_util_callbacks(JackBufSizeChanged bufSizeChanged,
                                 JackPortAppeared portAppeared,
                                 JackPortDeleted portDeleted,
                                 TrueBypassStateChanged trueBypassChanged);
+
+// a system:midi_capture_* port was connected to mod-host:midi_in
+MOD_API void set_midi_in_connected_callback(JackMidiInConnected midiInConnected);
 
 // special case until HMI<->system comm is not in place yet
 MOD_API void set_extra_util_callbacks(CvExpInputModeChanged cvExpInputModeChanged);

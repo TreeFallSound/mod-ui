@@ -155,7 +155,7 @@ from modtools.utils import (
     has_midi_beat_clock_sender_port, has_duox_split_spdif,
     connect_jack_ports, connect_jack_midi_output_ports, disconnect_jack_ports, disconnect_all_jack_ports,
     set_truebypass_value, get_master_volume,
-    set_util_callbacks, set_extra_util_callbacks, kPedalboardTimeAvailableBPB,
+    set_util_callbacks, set_midi_in_connected_callback, set_extra_util_callbacks, kPedalboardTimeAvailableBPB,
     kPedalboardTimeAvailableBPM, kPedalboardTimeAvailableRolling,
     PerformancePluginInfo
 )
@@ -528,6 +528,7 @@ class Host(object):
                            self.jack_port_appeared,
                            self.jack_port_deleted,
                            self.true_bypass_changed)
+        set_midi_in_connected_callback(self.jack_midi_in_connected)
         set_extra_util_callbacks(self.cv_exp_mode_changed)
 
         # Setup addressing callbacks
@@ -665,15 +666,13 @@ class Host(object):
                 IOLoop.instance().call_later(
                     0.5, self._handle_port_appeared, name, isOutput, retries - 1)
             return
-        # pi-stomp sends its footswitch MIDI through Midi Through, which has no checkbox.
-        through = alias.startswith("alsa_pcm:Midi-Through/")
-        alias = midi_port_alias_to_name(alias, True)
-
         if not isOutput:
-            if name.startswith("system:midi_capture_") and not through and not any(alias in a.split(";") for _, a, _ in self.midiports):
-                self._disconnect_hw_port_from_host_midi_in(name)
-            else:
+            if self._feeds_mod_host(name, alias):
                 connect_jack_ports(name, "mod-host:midi_in")
+            else:
+                self._disconnect_hw_port_from_host_midi_in(name)
+
+        alias = midi_port_alias_to_name(alias, True)
 
         if name.startswith("system:"):
             self._move_absent_midi_port(name, alias)
@@ -7577,6 +7576,31 @@ _:b%i
         else:
             self.remove_port_from_connections(self.midi_loopback_port)
             self.msg_callback("remove_hw_port /graph/midi_loopback")
+
+    def _feeds_mod_host(self, name, alias):
+        if not name.startswith("system:midi_capture_"):
+            return True
+        # pi-stomp sends its footswitch MIDI through Midi Through, which has no checkbox.
+        if alias.startswith("alsa_pcm:Midi-Through/"):
+            return True
+        alias = midi_port_alias_to_name(alias, True)
+        return any(alias in a.split(";") for _, a, _ in self.midiports)
+
+    # mod-host connects a hardware MIDI port to its midi_in on its own, some time after the
+    # port appears, so a cut made when the port appeared can come too early.
+    def jack_midi_in_connected(self, name):
+        self._handle_midi_in_connected(charPtrToString(name), retries=6)
+
+    def _handle_midi_in_connected(self, name, retries):
+        if self.midi_aggregated_mode:
+            return
+        alias = get_jack_port_alias(name)
+        if not alias:
+            if retries > 0:
+                IOLoop.instance().call_later(0.5, self._handle_midi_in_connected, name, retries - 1)
+            return
+        if not self._feeds_mod_host(name, alias):
+            self._disconnect_hw_port_from_host_midi_in(name)
 
     # mod-host connects every physical MIDI capture port straight to its own midi_in on
     # appearance (see ConnectToAllHardwareMIDIPorts/PortRegistration in mod-host), and
