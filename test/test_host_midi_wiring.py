@@ -172,6 +172,40 @@ class HostMidiWiringTest(unittest.TestCase):
         self.assertEqual(self.saved(), ({"midi_capture_6": UM, "midi_capture_100": LK},
                                         [("midi_capture_6", "synth/in")]))
 
+    def test_unchecked_device_plugged_in_is_cut_from_mod_host(self):
+        self.board("/synth", [("midi_capture_2", LK)], [])
+        self.load("/synth")
+        self.jack.edges.add(("system:midi_capture_3", "mod-host:midi_in"))  # mod-host's own auto-connect
+        self.plug("system:midi_capture_3", UM)
+
+        self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+
+    def test_checked_device_plugged_in_feeds_mod_host(self):
+        self.board("/synth", [("midi_capture_2", LK)], [])
+        self.load("/synth")
+        self.plug("system:midi_capture_3", LK)
+
+        self.assertIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+
+    def test_load_cuts_unchecked_devices_from_mod_host_but_not_serial_midi(self):
+        for port in ("system:midi_capture_3", "ttymidi:MIDI_in"):
+            self.jack.ports[port] = (port, False)
+            self.jack.edges.add((port, "mod-host:midi_in"))
+        self.board("/synth", [], [])
+        self.load("/synth")
+
+        self.assertEqual({a for a, b in self.jack.edges if b == "mod-host:midi_in"}, {"ttymidi:MIDI_in"})
+
+    def test_device_checked_again_feeds_mod_host(self):
+        self.jack.ports["system:midi_capture_3"] = (UM, False)
+        self.board("/synth", [], [])
+        self.load("/synth")
+        self.host.set_midi_devices_separated(["system:midi_capture_3"])
+
+        self.assertIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+        self.host.set_midi_devices_separated([])
+        self.assertNotIn(("system:midi_capture_3", "mod-host:midi_in"), self.jack.edges)
+
     def test_reloading_while_absent_wires_once(self):
         self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
         for _ in range(3):

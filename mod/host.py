@@ -668,7 +668,10 @@ class Host(object):
         alias = midi_port_alias_to_name(alias, True)
 
         if not isOutput:
-            connect_jack_ports(name, "mod-host:midi_in")
+            if name.startswith("system:midi_capture_") and not any(alias in a.split(";") for _, a, _ in self.midiports):
+                self._disconnect_hw_port_from_host_midi_in(name)
+            else:
+                connect_jack_ports(name, "mod-host:midi_in")
 
         if name.startswith("system:"):
             self._move_absent_midi_port(name, alias)
@@ -7585,15 +7588,21 @@ _:b%i
     # Sweep every currently present hardware MIDI capture port and undo the host's/merger's
     # auto-connect for any that aren't in the current enabled set. Needed at startup/load
     # time because that auto-connect already ran before we ever get a chance to react to it.
-    def _disconnect_unwanted_hw_midi_ports(self):
+    # mod-host also connects them all on a switch back from aggregated mode.
+    def _disconnect_unwanted_hw_midi_ports(self, checked=()):
         enabled = set()
         for port_symbol, _alias, _conns in self.midiports:
             enabled.add(port_symbol.split(";", 1)[0] if ";" in port_symbol else port_symbol)
 
         for name in get_jack_hardware_ports(False, False):
-            if name in enabled:
+            # ttymidi is physical too, but serial MIDI has no checkbox: it stays connected.
+            if not name.startswith("system:midi_capture_"):
                 continue
-            self._disconnect_hw_port_from_host_midi_in(name)
+            if name not in enabled:
+                self._disconnect_hw_port_from_host_midi_in(name)
+            elif name in checked:
+                # A sweep may have cut it before.
+                connect_jack_ports(name, "mod-host:midi_in")
 
     # Will remove or add new JACK ports (in mod-ui) as needed
     def set_midi_devices_separated(self, newDevs):
@@ -7607,8 +7616,6 @@ _:b%i
             self.msg_callback("add_hw_port /graph/%s midi %i %s %i" % (name.split(":",1)[-1], int(isOutput), title, index))
 
         def remove_port(name):
-            self._disconnect_hw_port_from_host_midi_in(name)
-
             removed_conns = []
 
             for ports in self.connections:
@@ -7642,9 +7649,11 @@ _:b%i
             self.midiports.pop(i)
 
         # add
+        checked = []
         for port_symbol in newDevs:
             if port_symbol in midiportIds:
                 continue
+            checked.append(port_symbol.split(";",1)[0])
 
             if ";" in port_symbol:
                 inp, outp = port_symbol.split(";",1)
@@ -7659,6 +7668,8 @@ _:b%i
                 add_port(port_symbol, title, False)
 
             self.midiports.append([port_symbol, title, []])
+
+        self._disconnect_unwanted_hw_midi_ports(checked)
 
     def get_jack_source_port_name(self, actuator):
         if actuator.startswith(HW_CV_PREFIX):
