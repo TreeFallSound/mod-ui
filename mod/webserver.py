@@ -2223,6 +2223,7 @@ class PedalboardInfo(JsonRequestHandler):
         bundlepath = os.path.abspath(self.get_argument('bundlepath'))
         info = get_pedalboard_info(bundlepath)
         host = SESSION.host
+        # The loaded board may predate pedal:instanceNumber; report mod-host's live ids.
         if host.pedalboard_path and os.path.realpath(bundlepath) == os.path.realpath(host.pedalboard_path):
             live = {pluginData['instance']: instance_id for instance_id, pluginData in host.plugins.items()}
             for plugin in info.get('plugins', []):
