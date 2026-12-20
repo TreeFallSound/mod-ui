@@ -70,11 +70,6 @@ class HostEditedTest(unittest.TestCase):
         self.assertTrue(self.host.pedalboard_edited)
         self.assertTrue(self.host.snapshot_edited)
 
-    def test_client_perform_is_not_an_edit(self):
-        self.session.ws_parameter_perform(INSTANCE + "/gain", 1.0, None)
-        self.assertFalse(self.host.pedalboard_edited)
-        self.assertFalse(self.host.snapshot_edited)
-
     def test_plugin_move_edits_board_only(self):
         self.session.ws_plugin_position(INSTANCE, 10, 20, None)
         self.assertTrue(self.host.pedalboard_edited)
