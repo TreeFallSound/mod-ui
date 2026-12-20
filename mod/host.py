@@ -420,6 +420,7 @@ class Host(object):
 
         self.bank_id = self.first_user_bank
         self.connections = []
+        self.pending_audio_connections = []
         self.audioportsIn = []
         self.audioportsOut = []
         self.cvportsIn = []
@@ -2501,6 +2502,7 @@ class Host(object):
 
         self.bank_id = bank_id if bank_id is not None else self.first_user_bank
         self.connections = []
+        self.pending_audio_connections = []
         for conns in self._pending_midi_conns():
             # The device choice is global, the wiring of an absent device is per board.
             del conns[:]
@@ -2914,7 +2916,7 @@ class Host(object):
         for ports in removed_connections:
             self.connections.remove(ports)
             self.msg_callback("disconnect %s %s" % (ports[0], ports[1]))
-        for conns in self._pending_midi_conns():
+        for conns in [self.pending_audio_connections] + list(self._pending_midi_conns()):
             conns[:] = [c for c in conns if instance not in (c[0].rsplit("/",1)[0], c[1].rsplit("/",1)[0])]
 
         self.msg_callback("remove %s" % (instance))
@@ -4557,6 +4559,16 @@ class Host(object):
 
             self.monitor_cpu_load_new_plugin(instance_id)
 
+    def _missing_audio_ports(self, source, target):
+        capture = source[len("/graph/"):]
+        playback = target[len("/graph/"):]
+        return (
+            capture if capture.startswith("capture_") and capture[8:].isdigit()
+            and capture not in self.audioportsIn else None,
+            playback if playback.startswith("playback_") and playback[9:].isdigit()
+            and playback not in self.audioportsOut else None,
+        )
+
     def load_pb_connections(self, connections, mappedOldMidiIns, mappedOldMidiOuts,
                                                mappedNewMidiIns, mappedNewMidiOuts):
         for c in connections:
@@ -4596,6 +4608,9 @@ class Host(object):
                 continue
 
             if doConnectionNow:
+                if any(self._missing_audio_ports(port_from, port_to)):
+                    self.pending_audio_connections.append((port_from, port_to))
+                    continue
                 self.send_notmodified("connect %s %s" % (port_from_2, port_to_2))
                 self.connections.append((port_from, port_to))
                 self.msg_callback("connect %s %s" % (port_from, port_to))
@@ -4770,7 +4785,16 @@ class Host(object):
                     midiportAlias[port_symbol] = port_alias
 
         # Arcs (connections), with those of absent devices
-        connections = self.connections + [c for conns in self._pending_midi_conns() for c in conns]
+        connections = self.connections + self.pending_audio_connections + [
+            c for conns in self._pending_midi_conns() for c in conns]
+        audioportsIn = self.audioportsIn[:]
+        audioportsOut = self.audioportsOut[:]
+        for source, target in self.pending_audio_connections:
+            capture, playback = self._missing_audio_ports(source, target)
+            if capture and capture not in audioportsIn:
+                audioportsIn.append(capture)
+            if playback and playback not in audioportsOut:
+                audioportsOut.append(playback)
         serialIn  = self.hasSerialMidiIn  or len(self.serialmidiconns["ttymidi:MIDI_in"]) > 0
         serialOut = self.hasSerialMidiOut or len(self.serialmidiconns["ttymidi:MIDI_out"]) > 0
         arcs = ""
@@ -5000,7 +5024,7 @@ _:b%i
         index = 4
 
         # Ports (Audio In)
-        for port in self.audioportsIn:
+        for port in audioportsIn:
             index += 1
             ports += """
 <%s>
@@ -5026,7 +5050,7 @@ _:b%i
 """ % (port, index, port.title().replace("_"," "), port)
 
         # Ports (Audio Out)
-        for port in self.audioportsOut:
+        for port in audioportsOut:
             index += 1
             ports += """
 <%s>
@@ -5184,7 +5208,7 @@ _:b%i
             portsyms.append("serial_midi_out")
         portsyms += [p.replace("system:","",1) for p in midiportsIn ]
         portsyms += [p.replace("system:","",1) for p in midiportsOut]
-        portsyms += self.audioportsIn+self.cvportsIn+self.audioportsOut+self.cvportsOut
+        portsyms += audioportsIn+self.cvportsIn+audioportsOut+self.cvportsOut
         pbdata += "    lv2:port <%s> ;\n" % ("> ,\n             <".join(portsyms))
 
         # End
