@@ -343,10 +343,6 @@ class Session(object):
     # We use ":bypass" symbol for on/off state
     def ws_parameter_set(self, port, value, ws):
         self.host.mark_edited(True)
-        self.ws_parameter_perform(port, value, ws)
-
-    # Same as ws_parameter_set, but a performance (a blend pedal sweep): not an edit
-    def ws_parameter_perform(self, port, value, ws):
         instance, portsymbol = port.rsplit("/",1)
 
         if portsymbol == ":bypass":
