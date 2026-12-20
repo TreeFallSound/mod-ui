@@ -4559,15 +4559,65 @@ class Host(object):
 
             self.monitor_cpu_load_new_plugin(instance_id)
 
+    @staticmethod
+    def _numbered_audio_port(symbol, prefix):
+        return symbol.startswith(prefix) and symbol[len(prefix):].isdigit()
+
     def _missing_audio_ports(self, source, target):
         capture = source[len("/graph/"):]
         playback = target[len("/graph/"):]
         return (
-            capture if capture.startswith("capture_") and capture[8:].isdigit()
+            capture if self._numbered_audio_port(capture, "capture_")
             and capture not in self.audioportsIn else None,
-            playback if playback.startswith("playback_") and playback[9:].isdigit()
+            playback if self._numbered_audio_port(playback, "playback_")
             and playback not in self.audioportsOut else None,
         )
+
+    def reconcile_jack_audio_ports(self, captures, playbacks):
+        """Apply a completed change to the system audio layout, not JACK's port events."""
+        removed = []
+        added = []
+        for is_output, prefix, live, final in (
+            (0, "capture_", self.audioportsIn, captures),
+            (1, "playback_", self.audioportsOut, playbacks),
+        ):
+            removed.extend(p for p in live if self._numbered_audio_port(p, prefix) and p not in final)
+            added.extend((p, is_output, int(p[len(prefix):])) for p in final if p not in live)
+            live[:] = list(final) + [p for p in live if not self._numbered_audio_port(p, prefix)]
+
+        if removed:
+            active = []
+            for connection in self.connections:
+                if any(self._missing_audio_ports(*connection)):
+                    self.pending_audio_connections.append(connection)
+                    self.msg_callback("disconnect %s %s" % connection)
+                else:
+                    active.append(connection)
+            self.connections = active
+            for port in removed:
+                self.msg_callback("remove_hw_port /graph/%s" % port)
+
+        for port, is_output, index in added:
+            self.msg_callback("add_hw_port /graph/%s audio %i %s %i" %
+                              (port, is_output, hw_audio_port_title(port), index))
+
+        restored = False
+        for i in reversed(range(len(self.pending_audio_connections))):
+            connection = self.pending_audio_connections[i]
+            if any(self._missing_audio_ports(*connection)):
+                continue
+            source, target = connection
+            if not connect_jack_ports(self._fix_host_connection_port(source),
+                                      self._fix_host_connection_port(target)):
+                continue
+            self.connections.append(self.pending_audio_connections.pop(i))
+            self.msg_callback("connect %s %s" % connection)
+            restored = True
+
+        if restored and self.pedalboard_teleports['cables']:
+            self.msg_callback("teleports %s" % b64encode(
+                json.dumps(dict(self.pedalboard_teleports,
+                                gen=self.pedalboard_teleports_gen)).encode("utf-8")).decode("utf-8"))
 
     def load_pb_connections(self, connections, mappedOldMidiIns, mappedOldMidiOuts,
                                                mappedNewMidiIns, mappedNewMidiOuts):

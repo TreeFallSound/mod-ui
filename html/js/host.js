@@ -389,7 +389,8 @@ $('document').ready(function() {
                 var targetport = '[mod-port="' + target.replace(/\//g, "\\/") + '"]'
 
                 var output       = $(sourceport)
-                var skipModified = pb_loading
+                // The host broadcasts pedalboard_edited separately from cable state.
+                var skipModified = true
 
                 if (output.length) {
                     var input = $(targetport)
