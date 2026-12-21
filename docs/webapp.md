@@ -19,7 +19,7 @@ This UI is a **live LV2 pedalboard editor**. Think of it as a patchbay and param
 
 What this software is **not**:
 
-- It is not a DAW. There is a basic recording endpoint in the server but no multitrack timeline, no arrangement view, no bouncing.
+- It is not a DAW. Session recording captures the stereo output to a WAV file, with no multitrack timeline, arrangement view, or bouncing.
 - It is not a step sequencer or pattern editor.
 - It does not synthesize audio on its own — it hosts and connects LV2 plugins that you choose.
 - It does not manage the operating system, networking, or system updates (those live in pi-stomp and pi-gen-pistomp).
@@ -121,6 +121,17 @@ Right-clicking any parameter knob opens an **addressing dialog** where you can a
 - BPM sync (tempo division)
 
 Hardware mappings are saved as part of the pedalboard. When the pedalboard loads, all mappings are replayed so pi-stomp's LCD, LEDs, and footswitches are immediately configured.
+
+### Session recording
+
+The **Record** button in the bottom toolbar starts and stops session recording:
+
+- Recording writes the stereo pedalboard output (`mod-monitor:out_1`/`out_2`) to a 32-bit float WAV in `<user-files>/Audio Recordings/`.
+- MOD-UI refuses to start if a recording is already running, or if free space at `RECORDINGS_DIR` is below 500 MB.
+- While recording, the button turns into a stopwatch showing elapsed time. On stop, a notification shows the filename and duration with a `/recording/file/<name>` download link. The File Manager also lists and deletes recordings.
+- The button state is driven by the `recording start <filename>` / `recording stop <filename> <duration>` WebSocket broadcasts, so it stays in sync across tabs and with pi-stomp's `toggle_recording` footswitch.
+
+The REST endpoints are `GET /recording/start`, `/recording/stop`, `/recording/status`, and `/recording/file/<name>`. See [`docs/session-recording.md`](session-recording.md) for design details.
 
 ### System status
 
