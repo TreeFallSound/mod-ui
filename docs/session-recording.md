@@ -3,11 +3,11 @@
 mod-ui owns session recording state end-to-end: its own toolbar trigger, its
 own UX. The WebSocket messages below exist for mod-ui's multi-tab sync, and
 pi-stomp consumes them too: a configured `toggle_recording` footswitch
-longpress calls `GET /recording/start` or `/recording/stop` and updates its
-LED overlay from the `recording *` broadcast. pi-stomp does not own the
-recording lifecycle; if a pedalboard switch removes its recording footswitch
-it sends `/recording/stop`. (pi-stomp keeps NAM capture as a separate,
-unrelated pedal-side utility.)
+longpress sends `recording-start` or `recording-stop` over WebSocket and
+updates its LED overlay from the `recording *` broadcast. pi-stomp does not
+own the recording lifecycle; if a pedalboard switch removes its recording
+footswitch it sends `recording-stop`. (pi-stomp keeps NAM capture as a
+separate, unrelated pedal-side utility.)
 
 This repurposes the old share-clip recorder wholesale: the share-clip UI
 (`.js-cloud` / the pedalboard-share modal) is only reachable when
@@ -58,6 +58,18 @@ repurposed/removed outright.
 
 Deleting recordings happens through the File Manager — there is no delete
 endpoint in v1.
+
+## WebSocket commands
+
+A WebSocket client can start or stop recording without an HTTP request:
+
+| Command | Effect |
+|---|---|
+| `recording-start` | Calls the same start path as `/recording/start`; broadcasts `recording start <filename>` to all sockets |
+| `recording-stop` | Calls the same stop path as `/recording/stop`; broadcasts `recording stop <filename> <duration>` to all sockets |
+
+On failure (already recording, not enough free space, not recording), the
+requesting socket gets `recording error <reason>` and no state broadcast.
 
 ## Frontend
 

@@ -319,6 +319,18 @@ class Session(object):
     def _recording_crashed(self, filename, duration):
         self.msg_callback("recording stop %s %.1f" % (filename, duration))
 
+    # Start/stop recording from a WebSocket client. Failures are reported to
+    # the requesting socket; successful changes broadcast to every socket.
+    def ws_recording_start(self, ws):
+        ok, result = self.web_recording_start()
+        if not ok:
+            ws.write_message("recording error %s" % result)
+
+    def ws_recording_stop(self, ws):
+        filename, _duration = self.web_recording_stop()
+        if filename is None:
+            ws.write_message("recording error not recording")
+
     # Current recording state, for a client to resync on page load / reconnect
     def web_recording_status(self):
         if not self.recorder.recording:
