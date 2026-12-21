@@ -11,6 +11,7 @@ need mod-host, JACK or jack_capture. The native utils library is stubbed.
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -52,6 +53,7 @@ class FakeRecorder:
 class FakeSocket:
     def __init__(self):
         self.messages = []
+        self.request = types.SimpleNamespace(remote_ip="192.168.1.2")
 
     def write_message(self, message):
         self.messages.append(message)
@@ -106,6 +108,24 @@ class RecordingWsTest(unittest.TestCase):
         self.session.ws_recording_stop(self.ws)
         self.assertEqual(self.ws.messages, ["recording error not recording"])
         self.assertEqual(self.broadcasts, [])
+
+    def test_reconnect_replay_includes_elapsed(self):
+        self.session.websockets = [FakeSocket()]
+        self.session.host = types.SimpleNamespace(
+            open_connection_if_needed=lambda ws: None,
+            web_data_ready_ok=True,
+            web_data_ready_counter=0,
+        )
+        self.session.recorder.recording = True
+        self.session.recorder.filename = "2026-12-21_120000.wav"
+        self.session.recorder.tstamp = time.time() - 12.3
+
+        replayed = FakeSocket()
+        self.session.websocket_opened(replayed, lambda ok: None)
+
+        self.assertEqual(len(replayed.messages), 1)
+        self.assertTrue(replayed.messages[0].startswith("recording start 2026-12-21_120000.wav "))
+        self.assertAlmostEqual(float(replayed.messages[0].split()[3]), 12.3, places=0)
 
 
 if __name__ == "__main__":

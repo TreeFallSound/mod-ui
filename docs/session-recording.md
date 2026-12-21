@@ -42,8 +42,9 @@ repurposed/removed outright.
   <duration_seconds>`) via `msg_callback` (all sockets, not
   `msg_callback_broadcast`) since the HTTP initiator isn't itself a
   WebSocket client. A newly-opened socket gets a `recording start` message
-  immediately if a recording is already in progress, so page reloads and
-  second tabs resync.
+  immediately if a recording is already in progress, including the elapsed
+  seconds (`recording start <filename> <elapsed>`) so page reloads and second
+  tabs show the actual elapsed time.
 - **Guards**: refuses to start if already recording, or if free space at
   `RECORDINGS_DIR` is below 500 MB.
 

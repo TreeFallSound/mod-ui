@@ -261,7 +261,8 @@ class Session(object):
             self.websockets.append(ws)
             self.host.open_connection_if_needed(ws)
             if self.recorder.recording:
-                ws.write_message("recording start %s" % self.recorder.filename)
+                elapsed = time.time() - self.recorder.tstamp
+                ws.write_message("recording start %s %.1f" % (self.recorder.filename, elapsed))
             # a "data_ready" sent before this socket was registered reached nobody, ask again.
             # Same dispatch as host.py's: a local (pi-stomp) or backgrounded socket must not be
             # handed the pending ack, and the socket that takes it owes the echo.
