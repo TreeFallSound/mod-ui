@@ -132,6 +132,46 @@ class HostMidiWiringTest(unittest.TestCase):
 
     # -- stories ------------------------------------------------------------------
 
+    def test_absent_audio_input_survives_save_and_reopen(self):
+        h = self.host
+        h.audioportsIn = ["capture_1", "capture_2"]
+        h.jack_hw_capture_prefix = "system:capture_"
+        sent = []
+        h.send_notmodified = lambda msg, *a, **k: sent.append(msg)
+        arcs = [("capture_1", "synth/in"), ("capture_3", "synth/in")]
+        self.board("/original", [], arcs)
+        self.load("/original", "synth")
+
+        live = "connect /graph/capture_1 /graph/synth/in"
+        missing = "connect /graph/capture_3 /graph/synth/in"
+        self.assertIn(live, self.msgs)
+        self.assertNotIn(missing, self.msgs)
+        instance = h.mapper.get_id_without_creating("/graph/synth")
+        self.assertNotIn("connect system:capture_3 effect_%d:in" % instance, sent)
+        self.assertIn("connect system:capture_1 effect_%d:in" % instance, sent)
+        ttl = self.ttl()
+        self.assertIn("lv2:symbol \"capture_3\"", ttl)
+        self.assertRegex(ttl, r"lv2:port [^;]*<capture_3>[^;]*;")
+        saved_arcs = re.findall(r"ingen:tail <([^>]*)> ;\s*ingen:head <([^>]*)>", ttl)
+        self.assertCountEqual(saved_arcs, arcs)
+        self.board("/saved", [], saved_arcs)
+
+        self.msgs[:] = []
+        self.load("/saved", "synth")
+        self.assertIn(live, self.msgs)
+        self.assertNotIn(missing, self.msgs)
+        self.assertCountEqual(self.saved()[1], arcs)
+        h.audioportsIn += ["capture_3", "capture_4"]
+        self.msgs[:] = []
+        sent[:] = []
+        self.load("/saved", "synth")
+        self.assertIn(live, self.msgs)
+        self.assertIn(missing, self.msgs)
+        instance = h.mapper.get_id_without_creating("/graph/synth")
+        self.assertIn("connect system:capture_3 effect_%d:in" % instance, sent)
+        self.assertIn("connect system:capture_1 effect_%d:in" % instance, sent)
+        self.assertCountEqual(self.saved()[1], arcs)
+
     def test_input_only_device_replugged_twice_keeps_its_wiring(self):
         self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
         self.jack.ports["system:midi_capture_2"] = (LK, False)
