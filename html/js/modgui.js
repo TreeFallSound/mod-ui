@@ -1586,18 +1586,14 @@ function GUI(effect, options) {
             }
             icon.html(Mustache.render(effect.gui.iconTemplate || options.defaultIconTemplate,
                                       self.getTemplateData(effect, self.skipNamespace)))
-            // the host's changes to the bypass only reach its port, and assigning the controls
-            // below puts self.bypassed on every bypass widget, the board's too
-            self.bypassed = !! self.controls[':bypass'].value
             self.assignControlFunctionality(icon, false)
-            self.replayState()
+            self.refreshWidgets()
             self.iconPerformance = icon
         }
         return self.iconPerformance
     }
 
-    // What the host sent before the performance view's face was made, once more for its controls
-    this.replayState = function () {
+    this.refreshWidgets = function () {
         for (var symbol in self.controls) {
             var port = self.controls[symbol]
             self.setPortWidgetsValue(symbol, port.value, "from-js", true)
@@ -1734,7 +1730,7 @@ function GUI(effect, options) {
         })
 
         element.find('[mod-role=bypass-light]').each(function () {
-            self.setPortWidgetsValue(':bypass', onlySetValues ? 0 : (self.bypassed ? 1 : 0), $(this), true)
+            self.setPortWidgetsValue(':bypass', onlySetValues ? 0 : self.controls[':bypass'].value, $(this), true)
         })
 
         element.find('[mod-role=input-parameter]').each(function () {
