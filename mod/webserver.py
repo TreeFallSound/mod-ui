@@ -1684,6 +1684,12 @@ class ServerWebSocket(websocket.WebSocketHandler):
             inst = data[1]
             SESSION.ws_show_external_ui(inst)
 
+        elif cmd == "recording-start":
+            SESSION.ws_recording_start(self)
+
+        elif cmd == "recording-stop":
+            SESSION.ws_recording_stop(self)
+
         else:
             print("Unexpected command received over websocket")
 

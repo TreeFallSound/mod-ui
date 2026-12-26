@@ -131,7 +131,7 @@ The **Record** button in the bottom toolbar starts and stops session recording:
 - While recording, the button turns into a stopwatch showing elapsed time. On stop, a notification shows the filename and duration with a `/recording/file/<name>` download link. The File Manager also lists and deletes recordings.
 - The button state is driven by the `recording start <filename>` / `recording stop <filename> <duration>` WebSocket broadcasts, so it stays in sync across tabs and with pi-stomp's `toggle_recording` footswitch.
 
-The REST endpoints are `GET /recording/start`, `/recording/stop`, `/recording/status`, and `/recording/file/<name>`. See [`docs/session-recording.md`](session-recording.md) for design details.
+The REST endpoints are `GET /recording/start`, `/recording/stop`, `/recording/status`, and `/recording/file/<name>`. WebSocket clients can send `recording-start` or `recording-stop` instead. See [`docs/session-recording.md`](session-recording.md) for design details.
 
 ### System status
 

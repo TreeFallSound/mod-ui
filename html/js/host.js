@@ -808,7 +808,8 @@ $('document').ready(function() {
             var action = data[0]
 
             if (action == "start") {
-                desktop.setRecordingState(true, data[1])
+                var elapsed = data.length > 2 ? parseFloat(data[2]) : undefined
+                desktop.setRecordingState(true, data[1], elapsed)
             } else if (action == "stop") {
                 desktop.setRecordingState(false, data[1], parseFloat(data[2]))
             }
