@@ -137,6 +137,7 @@ from mod.settings import (
     TUNER_URI, TUNER_INSTANCE_ID, TUNER_INPUT_PORT, TUNER_MONITOR_PORT, HMI_TIMEOUT, MODEL_TYPE,
     UNTITLED_PEDALBOARD_NAME, DEFAULT_SNAPSHOT_NAME, PEDALBOARD_FORMAT_VERSION,
     MIDI_BEAT_CLOCK_SENDER_URI, MIDI_BEAT_CLOCK_SENDER_INSTANCE_ID, MIDI_BEAT_CLOCK_SENDER_OUTPUT_PORT,
+    BLOKAS_ENABLED,
 )
 from mod.tuner import (
     find_freqnotecents,
@@ -1704,7 +1705,7 @@ class Host(object):
 
     def start_session(self, callback):
         midi_pb_prgch, midi_ss_prgch = self.profile.get_midi_prgch_channels()
-        if midi_pb_prgch >= 1 and midi_pb_prgch <= 16:
+        if not BLOKAS_ENABLED and midi_pb_prgch >= 1 and midi_pb_prgch <= 16:
             self.send_notmodified("monitor_midi_program %d 0" % (midi_pb_prgch-1))
 
         self.web_connected = True
@@ -1712,8 +1713,9 @@ class Host(object):
         self.web_data_ready_ok = True
         self.send_output_data_ready(None, None)
 
-        self.alluserpedalboards = []
-        self.userbanks = []
+        if not BLOKAS_ENABLED:
+            self.alluserpedalboards = []
+            self.userbanks = []
 
         if not self.hmi.initialized:
             callback(True)
