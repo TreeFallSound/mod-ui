@@ -818,6 +818,7 @@ function GUI(effect, options) {
         }
         // allow feedback when interacting with widget
         if (feedback) {
+          port.momentary = momentaryMode || 0
           for (var i in port.widgets) {
               port.widgets[i].controlWidget('address', momentaryMode || 0)
           }
@@ -858,6 +859,7 @@ function GUI(effect, options) {
     this.enable = function (symbol) {
         var port = self.controls[symbol]
         port.enabled = true
+        port.momentary = undefined
 
         if (symbol == ":presets") {
             self.icon.find('[mod-role=presets]').controlWidget('enable')
@@ -1584,10 +1586,32 @@ function GUI(effect, options) {
             }
             icon.html(Mustache.render(effect.gui.iconTemplate || options.defaultIconTemplate,
                                       self.getTemplateData(effect, self.skipNamespace)))
+            // the host's changes to the bypass only reach its port, and assigning the controls
+            // below puts self.bypassed on every bypass widget, the board's too
+            self.bypassed = !! self.controls[':bypass'].value
             self.assignControlFunctionality(icon, false)
+            self.replayState()
             self.iconPerformance = icon
         }
         return self.iconPerformance
+    }
+
+    // What the host sent before the performance view's face was made, once more for its controls
+    this.replayState = function () {
+        for (var symbol in self.controls) {
+            var port = self.controls[symbol]
+            self.setPortWidgetsValue(symbol, port.value, "from-js", true)
+            if (port.momentary !== undefined) {
+                self.addressPort(symbol, true, port.momentary)
+            }
+            if (! port.enabled) {
+                self.disable(symbol)
+            }
+        }
+        for (var uri in self.parameters) {
+            var parameter = self.parameters[uri]
+            self.setWritableParameterValue(uri, parameter.valuetype, parameter.value, "from-js", true)
+        }
     }
 
     this.assignControlFunctionality = function (element, onlySetValues) {
