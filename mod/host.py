@@ -483,6 +483,7 @@ class Host(object):
         self.jack_usbgadget_prefix = "mod-usbgadget_"
 
         self.statstimer = PeriodicCallback(self.statstimer_callback, 1000)
+        self.jack_backend_identity = None
 
         self.memfile  = None
         self.memtimer = None
@@ -4575,7 +4576,7 @@ class Host(object):
             and playback not in self.audioportsOut else None,
         )
 
-    def reconcile_jack_audio_ports(self, captures, playbacks):
+    def reconcile_jack_audio_ports(self, captures, playbacks, repair=False):
         """Apply a completed change to the system audio layout, not JACK's port events."""
         removed = []
         added = []
@@ -4602,6 +4603,14 @@ class Host(object):
         for port, is_output, index in added:
             self.msg_callback("add_hw_port /graph/%s audio %i %s %i" %
                               (port, is_output, hw_audio_port_title(port), index))
+
+        if repair:
+            # More than one completed switch may have happened between polls.
+            for source, target in self.connections:
+                if (self._numbered_audio_port(source[len("/graph/"):], "capture_")
+                        or self._numbered_audio_port(target[len("/graph/"):], "playback_")):
+                    connect_jack_ports(self._fix_host_connection_port(source),
+                                       self._fix_host_connection_port(target))
 
         restored = False
         for i in reversed(range(len(self.pending_audio_connections))):
@@ -5511,7 +5520,36 @@ _:b%i
     # -----------------------------------------------------------------------------------------------------------------
     # Host stuff - timers
 
+    def refresh_jack_audio_ports(self, path="/run/pistomp/jack-backend"):
+        try:
+            stat = os.stat(path)
+            if self.jack_backend_identity == (stat.st_ino, stat.st_mtime_ns):
+                return
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                stat = os.fstat(handle.fileno())
+                state = dict(line.rstrip("\n").split("=", 1) for line in handle if "=" in line)
+        except OSError:
+            return
+
+        self.jack_backend_identity = (stat.st_ino, stat.st_mtime_ns)
+        if state.get("RESTART_NEEDED") != "0":
+            return
+
+        try:
+            captures = int(state["CAPTURE"])
+            playbacks = int(state["PLAYBACK"])
+        except (KeyError, ValueError):
+            return
+        if captures < 0 or playbacks < 0:
+            return
+
+        self.reconcile_jack_audio_ports(
+            ["capture_%d" % i for i in range(1, captures + 1)],
+            ["playback_%d" % i for i in range(1, playbacks + 1)],
+            repair=True)
+
     def statstimer_callback(self):
+        self.refresh_jack_audio_ports()
         data = get_jack_data(False)
         self.msg_callback("stats %0.1f %i" % (data['cpuLoad'], data['xruns']))
 
