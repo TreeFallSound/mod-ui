@@ -366,10 +366,42 @@ class Host(object):
         self.pedalboard_edited = True
         if snapshot:
             self.snapshot_edited = True
+        else:
+            self._mainfile_stale = True
 
     def clear_edited(self):
         self.pedalboard_edited = False
         self.snapshot_edited = False
+        self._mainfile_stale = False
+
+    # A board load takes knob values from the main file, not from the current snapshot,
+    # so a snapshot saved on its own leaves the board still to be saved.
+    def snapshot_edits_saved(self):
+        if self.snapshot_edited:
+            self._mainfile_stale = True
+        self.snapshot_edited = False
+
+    def snapshot_edits_dropped(self, snapshot):
+        self.snapshot_edited = False
+        if not self._mainfile_stale and self._matches_snapshot(snapshot):
+            self.pedalboard_edited = False
+
+    # snapshot_load skips some values (momentary, trigger, absent from an old file).
+    def _matches_snapshot(self, snapshot):
+        for instance_id, pluginData in self.plugins.items():
+            if instance_id == PEDALBOARD_INSTANCE_ID:
+                continue
+            data = snapshot['data'].get(pluginData['instance'].replace("/graph/","",1))
+            if data is None or data['bypassed'] != pluginData['bypassed'] or data['preset'] != pluginData['preset']:
+                return False
+            if any(data['ports'].get(symbol) != value for symbol, value in pluginData['ports'].items()
+                   if symbol not in pluginData['designations']):
+                return False
+            parameters = data.get('parameters', {})
+            if any(uri not in parameters or parameters[uri][0] != param[0]
+                   for uri, param in pluginData['parameters'].items()):
+                return False
+        return True
 
     def __init__(self, hmi, prefs, msg_callback):
         self.hmi = hmi
@@ -438,6 +470,7 @@ class Host(object):
         self._pedalboard_modified = False
         self._pedalboard_edited   = False
         self._snapshot_edited     = False
+        self._mainfile_stale      = False
         self.pedalboard_name     = ""
         self.pedalboard_path     = ""
         self.pedalboard_size     = [0,0]
@@ -1926,7 +1959,7 @@ class Host(object):
                 pluginData['ports'][portsymbol] = value
 
             self.pedalboard_modified = True
-            self.pedalboard_edited = True
+            self.mark_edited(False)
             pluginData['addressings'][portsymbol] = self.addressings.add_midi(instance_id,
                                                                               portsymbol,
                                                                               channel, controller,
@@ -3094,6 +3127,7 @@ class Host(object):
         modified = self.pedalboard_modified
         pb_edited = self.pedalboard_edited
         ss_edited = self.snapshot_edited
+        stale     = self._mainfile_stale
         version  = self.pedalboard_version
         bank_id  = self.bank_id
         last_bank_id, last_path = get_last_bank_and_pedalboard()
@@ -3118,6 +3152,7 @@ class Host(object):
                 self.pedalboard_modified = modified
                 self.pedalboard_edited   = pb_edited
                 self.snapshot_edited     = ss_edited
+                self._mainfile_stale     = stale
                 self.pedalboard_version  = version
                 self.bank_id             = bank_id
 
@@ -3742,7 +3777,7 @@ class Host(object):
         self.addressings.load_current(used_actuators, skippedPort, True, from_hmi, abort_catcher)
 
         if not is_hmi_snapshot:
-            self.snapshot_edited = False
+            self.snapshot_edits_dropped(snapshot)
 
 
         if not is_hmi_snapshot:
@@ -4373,7 +4408,7 @@ class Host(object):
             return
         self.pedalboard_teleports = teleports
         self.pedalboard_modified = True
-        self.pedalboard_edited = True
+        self.mark_edited(False)
 
     def load_pb_plugins(self, plugins, instances, rinstances, motos):
         for p in plugins:
