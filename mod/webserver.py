@@ -2330,7 +2330,7 @@ class SnapshotSave(JsonRequestHandler):
     def post(self):
         ok = SESSION.host.snapshot_save()
         if ok:
-            SESSION.host.snapshot_edited = False
+            SESSION.host.snapshot_edits_saved()
         SESSION.host.save_snapshots_to_disk()
         self.write(ok)
 
@@ -2341,7 +2341,7 @@ class SnapshotSaveAs(JsonRequestHandler):
         title = self.get_argument('title')
         idx   = SESSION.host.snapshot_saveas(title)
         title = SESSION.host.snapshot_name(idx)
-        SESSION.host.snapshot_edited = False
+        SESSION.host.snapshot_edits_saved()
 
         yield gen.Task(SESSION.host.hmi_report_ss_name_if_current, idx)
 
