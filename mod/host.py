@@ -2334,14 +2334,15 @@ class Host(object):
 
             rinstances[instance_id] = pluginData['instance']
 
-            websocket.write_message("add %s %s %.1f %.1f %d %s %d %s %d %d" % (pluginData['instance'], pluginData['uri'],
+            websocket.write_message("add %s %s %.1f %.1f %d %s %d %s %d %d %d" % (pluginData['instance'], pluginData['uri'],
                                                                       pluginData['x'], pluginData['y'],
                                                                       int(pluginData['bypassed']),
                                                                       pluginData['sversion'],
                                                                       int(bool(pluginData['buildEnv'])),
                                                                       pluginData['slabel'],
                                                                       int(pluginData['performance']['index']),
-                                                                      int(bool(pluginData['performance']['visible']))))
+                                                                      int(bool(pluginData['performance']['visible'])),
+                                                                      instance_id))
 
             if crashed:
                 self.send_notmodified("add %s %d" % (pluginData['uri'], instance_id))
@@ -2811,13 +2812,14 @@ class Host(object):
                     snapshot['plugins_added'].append(instance_id)
 
             callback(True)
-            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d" % (instance, uri, x, y,
+            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d %d" % (instance, uri, x, y,
                                                                 int(bypassed),
                                                                 sversion,
                                                                 int(bool(extinfo['buildEnvironment'])),
                                                                 "",
                                                                 performanceInfo.index,
-                                                                int(performanceInfo.visible)))
+                                                                int(performanceInfo.visible),
+                                                                instance_id))
 
         self.send_modified("add %s %d" % (uri, instance_id), host_callback, datatype='int')
 
@@ -4499,14 +4501,15 @@ class Host(object):
             if p['bypassed']:
                 self.send_notmodified("bypass %d 1" % (instance_id,))
 
-            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d" % (instance,
+            self.msg_callback("add %s %s %.1f %.1f %d %s %d %s %d %d %d" % (instance,
                                                                 p['uri'], p['x'], p['y'],
                                                                 int(p['bypassed']),
                                                                 pluginData['sversion'],
                                                                 int(bool(extinfo['buildEnvironment'])),
                                                                 pluginData['slabel'],
                                                                 int(p['performance']['index']),
-                                                                int(bool(p['performance']['visible']))))
+                                                                int(bool(p['performance']['visible'])),
+                                                                instance_id))
 
             if p['bypassCC']['channel'] >= 0 and p['bypassCC']['control'] >= 0:
                 pluginData['addressings'][':bypass'] = self.addressings.add_midi(instance_id, ":bypass",
