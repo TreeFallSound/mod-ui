@@ -1,11 +1,13 @@
 # Session Recording (mod-ui side)
 
-mod-ui owns session recording end-to-end: its own toolbar trigger, its own
-UX. This does **not** have a pi-stomp counterpart plan or a protocol designed
-for pi-stomp consumption — the WebSocket messages below exist for mod-ui's
-own multi-tab sync, and pi-stomp is free to ignore them. Duplication between
-packages is acceptable; each owns its own UX. (pi-stomp keeps NAM capture as
-a separate, unrelated pedal-side utility.)
+mod-ui owns session recording state end-to-end: its own toolbar trigger, its
+own UX. The WebSocket messages below exist for mod-ui's multi-tab sync, and
+pi-stomp consumes them too: a configured `toggle_recording` footswitch
+longpress calls `GET /recording/start` or `/recording/stop` and updates its
+LED overlay from the `recording *` broadcast. pi-stomp does not own the
+recording lifecycle; if a pedalboard switch removes its recording footswitch
+it sends `/recording/stop`. (pi-stomp keeps NAM capture as a separate,
+unrelated pedal-side utility.)
 
 This repurposes the old share-clip recorder wholesale: the share-clip UI
 (`.js-cloud` / the pedalboard-share modal) is only reachable when
@@ -77,4 +79,3 @@ endpoint in v1.
 - RF64 for files over the 4 GB WAV ceiling.
 - A recordings list UI in mod-ui — the File Manager already covers
   browse/download/delete.
-- Any pi-stomp-side trigger/LED work.
