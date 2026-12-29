@@ -358,6 +358,11 @@ function GUI(effect, options) {
     self.controls = []
     self.parameters = []
 
+    // Every copy of this plugin's controls made so far
+    this.views = function () {
+        return $().add(self.icon).add(self.settings).add(self.settingsPerformance).add(self.iconPerformance)
+    }
+
     this.makePortIndexes = function (ports) {
         var i, port, porti, indexes = {}
 
@@ -765,13 +770,9 @@ function GUI(effect, options) {
 
         var bundlepath,
             presetElem,
-            presetElems = [
-            self.icon.find('[mod-role=presets]'),
-            self.settings.find('.mod-presets'),
-            self.settingsPerformance.find('.mod-presets'),
-        ]
-        for (var i in presetElems) {
-            presetElem = presetElems[i]
+            presetElems = self.views().find('[mod-role=presets], .mod-presets')
+        for (var i = 0; i < presetElems.length; i++) {
+            presetElem = presetElems.eq(i)
             presetElem.find('[mod-role=enumeration-option]').removeClass("selected")
             if (value) {
                 var selectedPreset = presetElem.find('[mod-role=enumeration-option][mod-uri="' + value + '"]')
@@ -818,6 +819,7 @@ function GUI(effect, options) {
         }
         // allow feedback when interacting with widget
         if (feedback) {
+          port.momentary = momentaryMode || 0
           for (var i in port.widgets) {
               port.widgets[i].controlWidget('address', momentaryMode || 0)
           }
@@ -832,8 +834,8 @@ function GUI(effect, options) {
         port.enabled = false
 
         if (symbol == ":presets") {
-            self.icon.find('[mod-role=presets]').controlWidget('disable')
-            var presetElem = self.settings.find('.mod-presets')
+            self.views().find('[mod-role=presets]').controlWidget('disable')
+            var presetElem = self.views().find('.mod-presets')
             presetElem.data('enabled', false)
             presetElem.find('.preset-btn-rename').addClass("disabled")
             presetElem.find('.preset-btn-delete').addClass("disabled")
@@ -858,10 +860,11 @@ function GUI(effect, options) {
     this.enable = function (symbol) {
         var port = self.controls[symbol]
         port.enabled = true
+        port.momentary = undefined
 
         if (symbol == ":presets") {
-            self.icon.find('[mod-role=presets]').controlWidget('enable')
-            self.settings.find('.mod-presets').data('enabled', true)
+            self.views().find('[mod-role=presets]').controlWidget('enable')
+            self.views().find('.mod-presets').data('enabled', true)
             self.settings.find('[mod-role=presets-address]').removeClass('addressed')
             self.selectPreset(self.currentPreset)
         } else {
@@ -902,11 +905,10 @@ function GUI(effect, options) {
 
         var templateData = self.getTemplateData(effect, true)
         // update the UI label & settings label
-        self.icon?.find('.mod-plugin-name > h1')?.text(templateData.label)
+        self.views().find('.mod-plugin-name > h1').text(templateData.label)
         // this is the same rule implemented on settings.html template
         const settingsLabel = templateData.userLabel ? " - " + templateData.userLabel  : ""
-        self.settings?.find('.mod-pedal-settings .plugin-label')?.text(settingsLabel)
-        self.settingsTemplate?.find('.mod-pedal-settings .plugin-label')?.text(settingsLabel)
+        self.views().find('.mod-pedal-settings .plugin-label').text(settingsLabel)
 
         // let the host know about this change
         if (notifyHost !== false) {
@@ -992,11 +994,6 @@ function GUI(effect, options) {
 
             self.assignIconFunctionality(self.icon)
             self.assignControlFunctionality(self.icon, false)
-
-            self.icon.find('[mod-role=presets]').change(function () {
-                var value = $(this).val()
-                options.presetLoad(value)
-            })
 
             if (instance) {
                 self.settings = $('<div class="mod-settings" mod-instance="' + instance + '">')
@@ -1220,7 +1217,7 @@ function GUI(effect, options) {
 
             if (instance && self.effect.parameters.length)
             {
-                self.settings.find('.mod-file-list').each(function () {
+                self.views().find('.mod-file-list').each(function () {
                     var elem = $(this)
                     var list = elem.find('.mod-enumerated-list')
                     if (list.length == 1 && list[0].childElementCount > 5) {
@@ -1586,8 +1583,26 @@ function GUI(effect, options) {
                                       self.getTemplateData(effect, self.skipNamespace)))
             self.assignControlFunctionality(icon, false)
             self.iconPerformance = icon
+            self.refreshWidgets()
         }
         return self.iconPerformance
+    }
+
+    this.refreshWidgets = function () {
+        for (var symbol in self.controls) {
+            var port = self.controls[symbol]
+            self.setPortWidgetsValue(symbol, port.value, "from-js", true)
+            if (port.momentary !== undefined) {
+                self.addressPort(symbol, true, port.momentary)
+            }
+            if (! port.enabled) {
+                self.disable(symbol)
+            }
+        }
+        for (var uri in self.parameters) {
+            var parameter = self.parameters[uri]
+            self.setWritableParameterValue(uri, parameter.valuetype, parameter.value, "from-js", true)
+        }
     }
 
     this.assignControlFunctionality = function (element, onlySetValues) {
@@ -1710,7 +1725,7 @@ function GUI(effect, options) {
         })
 
         element.find('[mod-role=bypass-light]').each(function () {
-            self.setPortWidgetsValue(':bypass', onlySetValues ? 0 : (self.bypassed ? 1 : 0), $(this), true)
+            self.setPortWidgetsValue(':bypass', onlySetValues ? 0 : self.controls[':bypass'].value, $(this), true)
         })
 
         element.find('[mod-role=input-parameter]').each(function () {
@@ -1722,6 +1737,10 @@ function GUI(effect, options) {
         if (onlySetValues) {
             return
         }
+
+        element.find('[mod-role=presets]').change(function () {
+            options.presetLoad($(this).val())
+        })
 
         element.find('[mod-role=input-control-minimum]').each(function () {
             var port, symbol = $(this).attr('mod-port-symbol')
@@ -1956,46 +1975,18 @@ function GUI(effect, options) {
                     '<div mod-role="enumeration-option" mod-parameter-value="' + file.fullname +'">' + file.basename + '</div>\n'
             }
 
-            // need to update the values in the icon UI
-            self.icon
-                .find('.mod-enumerated[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
-                .find('.mod-enumerated-list')
-                .html(options)
-            self.icon
-                .find('[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
-                .each(function() {
+            // the element with the widget is the list itself in the settings, and holds it in the icon
+            const widget = '[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]'
+            self.views().each(function () {
+                const view = $(this)
+                view.find('.mod-enumerated-list' + widget + ', .mod-enumerated' + widget + ' .mod-enumerated-list').html(options)
+                view.find(widget).each(function () {
                     // reattach the widget
-                    let control = $(this)
-                    self.assignParameterControlFunctionality(self.icon, instance, control, parameter.uri, false)
+                    self.assignParameterControlFunctionality(view, instance, $(this), parameter.uri, false)
                 })
-            // need to update the values in the settings UI
-            if (self.settings) {
-                self.settings
-                    .find('.mod-enumerated-list[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
-                    .html(options)
-                    .each(function() {
-                        // reattach the widget
-                        let control = $(this)
-                        self.assignParameterControlFunctionality(self.settings, instance, control, parameter.uri, false)
-                        if (setValue) {
-                            if (control.customSelectPath) {
-                                // preserve current path if available
-                                currentPath = control.customSelectPath('setValue', setValue)
-                            }
-                        }
-                    })
-            }
-
-            // need to update the values in the settings for performance mode
-            if (self.settingsPerformance) {
-                self.settingsPerformance
-                    .find('.mod-enumerated-list[mod-role="input-parameter"][mod-parameter-uri="' + parameter.uri + '"]')
-                    .html(options)
-                    .each(function() {
-                        // reattach the widget
-                        let control = $(this)
-                        self.assignParameterControlFunctionality(self.settingsPerformance, instance, control, parameter.uri, false)
-                    })
+            })
+            if (setValue) {
+                self.settings.find('.mod-enumerated-list' + widget).customSelectPath('setValue', setValue)
             }
         })
     }

@@ -14,7 +14,7 @@ except:
 from tornado.ioloop import IOLoop
 
 from mod import TextFileFlusher, safe_json_load
-from mod.settings import DATA_DIR
+from mod.settings import DATA_DIR, BLOKAS_ENABLED
 
 def index_to_filepath(index):
     return os.path.join(DATA_DIR, "profile{0}.json".format(index))
@@ -122,6 +122,12 @@ class Profile(object):
     # 1-16 midi channel, 0 being off
     MIDI_CHANNEL_NAVIGATION_OFF = 0
 
+    # pi-Stomp has no HMI, so preconfigure program-change navigation channels
+    # instead. 15/16 avoid the default pi-Stomp hardware MIDI channel (14).
+    PI_STOMP_MIDI_PRGCH_PEDALBOARD = 15
+    PI_STOMP_MIDI_PRGCH_SNAPSHOT = 16
+    PI_STOMP_MIDI_DEFAULTS_KEY = 'piStompMidiProgramDefaults'
+
     OUTPUT_MODE_HEADPHONE = 0
     OUTPUT_MODE_CV        = 1
 
@@ -226,15 +232,41 @@ class Profile(object):
         logging.error("[profile] value_to_string called with invalid arg '%s' '%s'", key, value)
         return ""
 
+    def _apply_platform_defaults(self, values):
+        if BLOKAS_ENABLED:
+            values['midiChannelForPedalboardsNavigation'] = self.PI_STOMP_MIDI_PRGCH_PEDALBOARD
+            values['midiChannelForSnapshotsNavigation'] = self.PI_STOMP_MIDI_PRGCH_SNAPSHOT
+            values[self.PI_STOMP_MIDI_DEFAULTS_KEY] = True
+
     def __init__(self, applyFn, hwdescriptor):
         self.applyFn = applyFn
         self.changed = False
         self.values  = self.DEFAULTS.copy()
+        self._apply_platform_defaults(self.values)
 
+        migrated = False
         if os.path.exists(self.INTERMEDIATE_PROFILE_PATH):
             data = safe_json_load(self.INTERMEDIATE_PROFILE_PATH, dict)
             ensure_data_index_valid(data, 1)
+
+            # Existing pi-Stomp profiles were written while the channels were
+            # still 0 (off). Migrate only an untouched pair so a hand-set
+            # channel or a later explicit disable is preserved.
+            if BLOKAS_ENABLED and not data.get(self.PI_STOMP_MIDI_DEFAULTS_KEY, False):
+                if (data.get('midiChannelForPedalboardsNavigation', self.MIDI_CHANNEL_NAVIGATION_OFF) == self.MIDI_CHANNEL_NAVIGATION_OFF and
+                    data.get('midiChannelForSnapshotsNavigation', self.MIDI_CHANNEL_NAVIGATION_OFF) == self.MIDI_CHANNEL_NAVIGATION_OFF):
+                    data['midiChannelForPedalboardsNavigation'] = self.PI_STOMP_MIDI_PRGCH_PEDALBOARD
+                    data['midiChannelForSnapshotsNavigation'] = self.PI_STOMP_MIDI_PRGCH_SNAPSHOT
+                data[self.PI_STOMP_MIDI_DEFAULTS_KEY] = True
+                migrated = True
+
             self.values.update(data)
+            if migrated:
+                try:
+                    with TextFileFlusher(self.INTERMEDIATE_PROFILE_PATH) as fh:
+                        json.dump(self.values, fh, indent=4)
+                except IOError:
+                    pass
         else:
             try:
                 with TextFileFlusher(self.INTERMEDIATE_PROFILE_PATH) as fh:
@@ -438,6 +470,7 @@ class Profile(object):
             data['index'] = index
         else:
             data = self.DEFAULTS.copy()
+            self._apply_platform_defaults(data)
             data.update(self.DEFAULTS_EXTRA[index])
 
         self.changed = False
