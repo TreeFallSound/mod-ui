@@ -1599,12 +1599,6 @@ class ServerWebSocket(websocket.WebSocketHandler):
             value = float(data[1])
             SESSION.ws_parameter_set(port, value, self)
 
-        elif cmd == "param_perform":
-            data  = data[1].split(" ",2)
-            port  = data[0]
-            value = float(data[1])
-            SESSION.ws_parameter_perform(port, value, self)
-
         elif cmd == "patch_get":
             data = data[1].split(" ",2)
             inst = data[0]
@@ -2221,7 +2215,16 @@ class PedalboardFactoryCopy(JsonRequestHandler):
 class PedalboardInfo(JsonRequestHandler):
     def get(self):
         bundlepath = os.path.abspath(self.get_argument('bundlepath'))
-        self.write(get_pedalboard_info(bundlepath))
+        info = get_pedalboard_info(bundlepath)
+        host = SESSION.host
+        # The loaded board may predate pedal:instanceNumber; report mod-host's live ids.
+        if host.pedalboard_path and os.path.realpath(bundlepath) == os.path.realpath(host.pedalboard_path):
+            live = {pluginData['instance']: instance_id for instance_id, pluginData in host.plugins.items()}
+            for plugin in info.get('plugins', []):
+                instance_id = live.get('/graph/%s' % plugin['instance'].lstrip('/'))
+                if instance_id is not None:
+                    plugin['instanceNumber'] = instance_id
+        self.write(info)
 
 class PedalboardRemove(JsonRequestHandler):
     def get(self):
