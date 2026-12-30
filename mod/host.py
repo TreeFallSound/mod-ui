@@ -4303,6 +4303,15 @@ class Host(object):
                 if nname is not None:
                     pbss['name'] = nname
                 names.append(pbss['name'])
+
+            # A snapshot saved before a plugin gained a port has no value for it.
+            for instance_id, pluginData in self.plugins.items():
+                if instance_id == PEDALBOARD_INSTANCE_ID:
+                    continue
+                instance = pluginData['instance'].replace("/graph/","",1)
+                for pbss in self.pedalboard_snapshots:
+                    if instance in pbss['data']:
+                        pbss['data'][instance]['ports'] = dict(pluginData['ports'], **pbss['data'][instance]['ports'])
         else:
             self.snapshot_clear()
 
