@@ -1379,6 +1379,8 @@ function HardwareManager(options) {
             new Notification('info', "Parameter mapped to MIDI " + controlstr + ", Channel " + (channel+1), 8000)
         }
 
+        // a mapping can be replaced without being removed first
+        remove_from_array(self.addressingsByActuator[kMidiLearnURI], instanceAndSymbol)
         self.addressingsByActuator  [kMidiLearnURI].push(instanceAndSymbol)
         self.addressingsByPortSymbol[instanceAndSymbol] = actuator_uri
         self.addressingsData        [instanceAndSymbol] = {
@@ -1392,6 +1394,23 @@ function HardwareManager(options) {
 
         // disable this control
         options.setEnabled(instance, portSymbol, false, true, true)
+    }
+
+    this.removeMidiMapping = function (instance, portSymbol) {
+        var instanceAndSymbol = instance+"/"+portSymbol
+        var actuator_uri = self.addressingsByPortSymbol[instanceAndSymbol]
+
+        // our own request may already have replaced the mapping with another type
+        if (! actuator_uri || (actuator_uri != kMidiLearnURI && ! startsWith(actuator_uri, kMidiCustomPrefixURI))) {
+            return
+        }
+
+        remove_from_array(self.addressingsByActuator[kMidiLearnURI], instanceAndSymbol)
+        delete self.addressingsByPortSymbol[instanceAndSymbol]
+        delete self.addressingsData        [instanceAndSymbol]
+
+        // enable this control
+        options.setEnabled(instance, portSymbol, true)
     }
 
     this.addActuator = function (actuator) {

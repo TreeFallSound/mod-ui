@@ -1568,14 +1568,12 @@ class Addressings(object):
         return "%sCh.%i_CC#%i" % (kMidiCustomPrefixURI, channel+1, controller)
 
     def get_midi_cc_from_uri(self, uri):
-        data = uri.replace(kMidiCustomPrefixURI+"Ch.","",1).split("_CC#",1)
+        name = uri.replace(kMidiCustomPrefixURI+"Ch.","",1)
+        if name.endswith("_Pbend"):
+            return (int(name[:-len("_Pbend")])-1, MIDI_PITCHBEND_AS_CC)
+        data = name.split("_CC#",1)
         if len(data) == 2:
-            channel = int(data[0])-1
-            if data[1].endswith("_Pbend"):
-                controller = MIDI_PITCHBEND_AS_CC
-            else:
-                controller = int(data[1])
-            return (channel, controller)
+            return (int(data[0])-1, int(data[1]))
 
         print("ERROR: get_midi_cc_from_uri() called with invalid uri:", uri)
         return (-1,-1)

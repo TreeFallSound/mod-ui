@@ -284,6 +284,8 @@ class Session(object):
         except ValueError:
             pass
 
+        self.host.ws_midi_learn_closed(ws)
+
         # if this is the last socket, end ui session
         if len(self.websockets) == 0:
             self.host.end_session(callback)
