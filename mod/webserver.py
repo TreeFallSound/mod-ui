@@ -226,8 +226,9 @@ def run_command(args, cwd, callback):
     thread.daemon = True
     thread.start()
 
-def install_package(filename, options, callback):
-    
+def install_package(filename, callback, options=None):
+    options = options or {}
+
     if not os.path.exists(filename):
         callback({
             'ok'       : False,
@@ -1025,7 +1026,7 @@ class EffectInstaller(SimpleFileReceiver):
             self.result = resp
             callback()
         
-        install_package(os.path.join(DOWNLOAD_TMP_DIR, basename), options, on_finish)
+        install_package(os.path.join(DOWNLOAD_TMP_DIR, basename), on_finish, options)
 
 class EffectBulk(JsonRequestHandler):
     def prepare(self):
@@ -1106,8 +1107,7 @@ class SDKEffectInstaller(EffectInstaller):
         with open(filename, 'wb') as fh:
             fh.write(b64decode(upload['body']))
 
-        # TODO: filename vs callback?
-        resp = yield gen.Task(install_package, {}, filename)
+        resp = yield gen.Task(install_package, filename)
 
         if resp['ok']:
             SESSION.msg_callback("rescan " + b64encode(json.dumps(resp).encode("utf-8")).decode("utf-8"))
