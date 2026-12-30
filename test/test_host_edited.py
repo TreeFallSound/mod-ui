@@ -16,6 +16,9 @@ import types
 import unittest
 from unittest import mock
 
+from tornado.concurrent import Future
+from tornado.ioloop import IOLoop
+
 if "modtools.utils" not in sys.modules:
     stub = types.ModuleType("modtools.utils")
     stub.__getattr__ = lambda name: mock.MagicMock(name=name)
@@ -27,12 +30,19 @@ from mod.session import Session
 INSTANCE = "/graph/amp"
 
 
+# The pedal's Tornado has gen.Task; newer ones dropped it.
+def _task(func, *args):
+    future = Future()
+    func(*args, callback=future.set_result)
+    return future
+
+
 class HostEditedTest(unittest.TestCase):
     def setUp(self):
         self.sent = []
         h = self.host = H.Host.__new__(H.Host)
         h.msg_callback = self.sent.append
-        h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
+        h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = h._mainfile_stale = False
         h.mapper = H.InstanceIdMapper()
         self.instance_id = h.mapper.get_id(INSTANCE)
         h.plugins = {self.instance_id: {'ports': {}, 'midiCCs': {}, 'addressings': {}, 'bypassed': False}}
@@ -106,6 +116,78 @@ class HostEditedTest(unittest.TestCase):
         self.assertEqual(h.pedalboard_snapshots[1], {'name': 'B', 'data': 'live'})
         self.assertFalse(h.pedalboard_edited)
         self.assertFalse(h.snapshot_edited)
+
+    def _board_with_snapshots(self, gain_b=0.2):
+        h = self.host
+        h.descriptor = {}
+        plugin = h.plugins[self.instance_id]
+        plugin.update(instance=INSTANCE, ports={'gain': 0.1}, parameters={}, preset="", designations=())
+        h.plugins[H.PEDALBOARD_INSTANCE_ID] = {'preset': ""}
+        h.addressings.was_last_load_current_aborted.return_value = False
+        h.transport_bpm = h.transport_bpb = 4.0
+        def param_set(port, value, callback):
+            plugin['ports'][port.rsplit("/", 1)[1]] = value
+            if callback:
+                callback(True)
+        h.param_set = param_set
+        h.paramhmi_set = lambda i, s, v, callback: callback(True)
+        def snap(name, gain):
+            return {'name': name, 'data': {'amp': {'bypassed': False, 'preset': "", 'parameters': {}, 'ports': {'gain': gain}}}}
+        h.pedalboard_snapshots = [snap("A", 0.1), snap("B", gain_b)]
+        h.current_pedalboard_snapshot_id = 0
+
+    def _load(self, idx):
+        done = []
+        with mock.patch.object(H.gen, "Task", _task, create=True):
+            IOLoop.current().run_sync(lambda: self.host.snapshot_load(idx, False, {}, done.append))
+        self.assertEqual(done, [True])
+
+    def test_leaving_a_snapshot_drops_its_edit_and_the_board_mark(self):
+        for gain_b in (0.2, 0.1):
+            self._board_with_snapshots(gain_b)
+            self.session.ws_parameter_set(INSTANCE + "/gain", 0.9, None)
+            self.assertTrue(self.host.pedalboard_edited and self.host.snapshot_edited)
+            self._load(1)
+            self.assertFalse(self.host.pedalboard_edited or self.host.snapshot_edited)
+            self._load(0)
+            self.assertEqual(self.host.plugins[self.instance_id]['ports']['gain'], 0.1)
+            self.assertFalse(self.host.pedalboard_edited or self.host.snapshot_edited)
+
+    def test_a_board_edit_survives_a_snapshot_load(self):
+        self._board_with_snapshots()
+        self.session.ws_plugin_position(INSTANCE, 1, 2, None)
+        self._load(1)
+        self.assertTrue(self.host.pedalboard_edited)
+
+    def test_a_snapshot_saved_alone_leaves_the_board_edited(self):
+        self._board_with_snapshots()
+        self.session.ws_parameter_set(INSTANCE + "/gain", 0.9, None)
+        self.host.snapshot_save()
+        self.host.snapshot_edits_saved()
+        self._load(1)
+        self.assertTrue(self.host.pedalboard_edited)
+        self.assertFalse(self.host.snapshot_edited)
+
+    def test_a_port_newer_than_a_snapshot_gets_the_boards_value(self):
+        self._board_with_snapshots()
+        h = self.host
+        h.plugins[self.instance_id]['ports']['quality'] = 1.0
+        h.pedalboard_snapshots[0]['data']['amp']['ports']['quality'] = 1.0
+        with tempfile.TemporaryDirectory() as bundle:
+            with open(os.path.join(bundle, "snapshots.json"), "w") as fh:
+                H.json.dump({'current': 0, 'snapshots': h.pedalboard_snapshots}, fh)
+            h.load_pb_snapshots(bundle)
+        self.session.ws_parameter_set(INSTANCE + "/quality", 0.5, None)
+        self._load(1)
+        self.assertEqual(h.plugins[self.instance_id]['ports'], {'gain': 0.2, 'quality': 1.0})
+        self.assertFalse(h.pedalboard_edited or h.snapshot_edited)
+
+    def test_a_value_the_load_skips_keeps_the_board_edited(self):
+        self._board_with_snapshots()
+        del self.host.pedalboard_snapshots[1]['data']['amp']['ports']['gain']
+        self.session.ws_parameter_set(INSTANCE + "/gain", 0.9, None)
+        self._load(1)
+        self.assertTrue(self.host.pedalboard_edited)
 
 
 if __name__ == "__main__":
