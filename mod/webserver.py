@@ -1615,18 +1615,18 @@ class ServerWebSocket(websocket.WebSocketHandler):
 
         elif cmd == "midi_learn":
             port, minimum, maximum = data[1].split(" ")
-            SESSION.host.ws_midi_learn(port, float(minimum), float(maximum), self)
+            SESSION.ws_midi_learn(port, float(minimum), float(maximum), self)
 
         elif cmd == "midi_learn_cancel":
-            SESSION.host.ws_midi_learn_cancel(data[1], self)
+            SESSION.ws_midi_learn_cancel(data[1], self)
 
         elif cmd == "midi_assign":
             port, channel, controller, minimum, maximum, owner = data[1].split(" ")
-            SESSION.host.ws_midi_assign(port, int(channel), int(controller), float(minimum), float(maximum),
+            SESSION.ws_midi_assign(port, int(channel), int(controller), float(minimum), float(maximum),
                                         owner, self)
 
         elif cmd == "midi_unassign":
-            SESSION.host.ws_midi_unassign(data[1], self)
+            SESSION.ws_midi_unassign(data[1], self)
 
         elif cmd == "plugin_pos":
             data = data[1].split(" ",3)

@@ -52,6 +52,7 @@ kNullAddressURI = "null"
 
 # Special URIs for midi-learn
 kMidiLearnURI = "/midi-learn"
+kMidiUnlearnURI = "/midi-unlearn"
 kMidiUnmapURI = "/midi-unmap"
 kMidiCustomPrefixURI = "/midi-custom_" # to show current one
 

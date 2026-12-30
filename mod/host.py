@@ -38,7 +38,7 @@ from mod import (
     read_file_contents, safe_json_load, normalize_for_hw, os_sync, symbolify
 )
 from mod import preset_share
-from mod.addressings import Addressings, MIDI_PITCHBEND_AS_CC
+from mod.addressings import Addressings
 from mod.bank import (
     list_banks, save_banks, get_last_bank_and_pedalboard, save_last_bank_and_pedalboard,
 )
@@ -262,8 +262,7 @@ def get_all_good_and_bad_pedalboards(ptype):
     return goodpedals, badbundles
 
 # class to map between numeric ids and string instances
-# The parameter mod-host is waiting to map, and the client that asked.
-# 'websocket' is None when the learn came through address().
+# The parameter mod-host is waiting to map. 'websocket' is the client that asked, None for the web page.
 MidiLearn = namedtuple('MidiLearn', ('instance_id', 'instance', 'portsymbol', 'websocket'))
 
 class InstanceIdMapper(object):
@@ -1935,6 +1934,8 @@ class Host(object):
 
             if self._midi_addressing(instance_id, portsymbol) is not None:
                 self.addressings.remove(pluginData['addressings'].pop(portsymbol))
+            elif portsymbol in pluginData['addressings']:
+                yield gen.Task(self.unaddress, instance, portsymbol, True)
 
             if portsymbol == ":bypass":
                 pluginData['bypassCC'] = (channel, controller)
@@ -5591,11 +5592,25 @@ _:b%i
             callback(False)
             return
 
+        # A client that maps a CC names the port that loses it, "-" for none. If that is out of
+        # date nothing changes, so that no mapping is lost without the user knowing.
+        websocket = extras.get('websocket', None)
+        new_midi_cc = (actuator_uri or "").startswith(kMidiCustomPrefixURI) and \
+                      actuator_uri != pluginData['addressings'].get(portsymbol, {}).get('actuator_uri', None)
+        if new_midi_cc and extras.get('midi_owner', "-") not in (self._midi_cc_ports(actuator_uri) or ["-"]):
+            callback(False)
+            return
+
         if self.is_learning_midi(instance_id, portsymbol) and actuator_uri == kMidiUnlearnURI:
             # the midi_unmap below ends it in mod-host
-            self.forget_midi_learn()
-        elif self.is_learning_midi(instance_id, portsymbol) or actuator_uri == kMidiLearnURI:
-            self.end_midi_learn()
+            self.forget_midi_learn(websocket)
+        elif self.is_learning_midi(instance_id, portsymbol) or actuator_uri == kMidiLearnURI or new_midi_cc:
+            self.end_midi_learn(websocket)
+
+        # The learn of a websocket client ends with it, so the old mapping can wait on record until then.
+        if actuator_uri == kMidiLearnURI and websocket is not None:
+            self.start_midi_learn(instance_id, instance, portsymbol, minimum, maximum, websocket, callback)
+            return
 
         # MIDI learn is not saved until a MIDI controller is moved.
         # So we need special casing for unlearn.
@@ -5665,6 +5680,8 @@ _:b%i
                                                                            controller,
                                                                            minimum,
                                                                            maximum), callback, datatype='boolean')
+                        self.msg_callback("midi_map %s %s %i %i %f %f" % (instance, portsymbol, channel, controller,
+                                                                          minimum, maximum))
                         return
 
             self.addressings.remove(old_addressing)
@@ -5731,11 +5748,32 @@ _:b%i
 
         # MIDI learn is not an actual addressing
         if actuator_uri == kMidiLearnURI:
-            self.midi_learn = MidiLearn(instance_id, instance, portsymbol, None)
-            self.send_notmodified("midi_learn %d %s %f %f" % (instance_id,
-                                                              portsymbol,
-                                                              minimum,
-                                                              maximum), callback, datatype='boolean')
+            self.start_midi_learn(instance_id, instance, portsymbol, minimum, maximum, None, callback)
+            return
+
+        if new_midi_cc:
+            # mod-host only applies a CC to the first port that has it, so release before mapping
+            for port in self._midi_cc_ports(actuator_uri):
+                held_instance, held_symbol = port.rsplit("/", 1)
+                self.address(held_instance, held_symbol, kMidiUnlearnURI, "", 0.0, 1.0, 0.0, 0, {}, lambda ok: None)
+
+            channel, controller = self.addressings.get_midi_cc_from_uri(actuator_uri)
+            if portsymbol == ":bypass":
+                pluginData['bypassCC'] = (channel, controller)
+            else:
+                pluginData['midiCCs'][portsymbol] = (channel, controller, minimum, maximum)
+            pluginData['addressings'][portsymbol] = self.addressings.add_midi(instance_id, portsymbol,
+                                                                              channel, controller, minimum, maximum)
+
+            def map_callback(ok):
+                if not ok and not self.crashed:
+                    self.address(instance, portsymbol, kMidiUnlearnURI, "", 0.0, 1.0, 0.0, 0, {}, lambda ok: None)
+                callback(ok)
+
+            self.send_modified("midi_map %d %s %i %i %f %f" % (instance_id, portsymbol, channel, controller,
+                                                               minimum, maximum), map_callback, datatype='boolean')
+            self.msg_callback("midi_map %s %s %i %i %f %f" % (instance, portsymbol, channel, controller,
+                                                              minimum, maximum))
             return
 
         needsValueChange = False
@@ -5833,9 +5871,9 @@ _:b%i
         callback(True)
 
     # -----------------------------------------------------------------------------------------------------------------
-    # MIDI learn and direct MIDI mapping, see docs/midi-binding.md
+    # MIDI learn, see docs/midi-binding.md
 
-    def _tell(self, websocket, msg):
+    def tell_client(self, websocket, msg):
         try:
             websocket.write_message(msg)
         except WebSocketClosedError:
@@ -5843,63 +5881,42 @@ _:b%i
 
     def _midi_addressing(self, instance_id, portsymbol):
         addressing = self.plugins[instance_id]['addressings'].get(portsymbol, None)
-        if addressing is None:
-            return None
-        if self.addressings.get_actuator_type(addressing['actuator_uri']) != Addressings.ADDRESSING_TYPE_MIDI:
-            return None
-        return addressing
+        return addressing if addressing is not None and 'midicontrol' in addressing else None
 
-    # Returns the (instance_id, instance, portsymbol) that a "/graph/instance/symbol" port names,
-    # or None if it can't have a MIDI mapping or has a mapping of another type.
-    def _midi_mappable_port(self, port):
-        instance, portsymbol = port.rsplit("/", 1)
-        instance_id, pluginData = self._plugin_data_or_none(instance)
+    def _midi_cc_ports(self, actuator_uri):
+        return [self.plugins[a['instance_id']]['instance'] + "/" + a['port']
+                for a in self.addressings.midi_addressings.get(actuator_uri, [])]
+
+    def can_map_midi(self, instance, portsymbol):
+        _, pluginData = self._plugin_data_or_none(instance)
         if pluginData is None:
-            return None
+            return False
         if portsymbol == ":bypass":
-            if not is_plugin_bypassable(pluginData['uri']):
-                return None
-        elif portsymbol not in pluginData['midiCCs'] or portsymbol in pluginData['designations']:
-            return None
-        if portsymbol in pluginData['addressings'] and self._midi_addressing(instance_id, portsymbol) is None:
-            return None
-        return instance_id, instance, portsymbol
-
-    def _set_midi_addressing(self, instance_id, portsymbol, channel, controller, minimum, maximum):
-        pluginData = self.plugins[instance_id]
-        if portsymbol == ":bypass":
-            pluginData['bypassCC'] = (channel, controller)
-        else:
-            pluginData['midiCCs'][portsymbol] = (channel, controller, minimum, maximum)
-        addressing = self.addressings.add_midi(instance_id, portsymbol, channel, controller, minimum, maximum)
-        pluginData['addressings'][portsymbol] = addressing
-        return addressing
-
-    def _forget_midi_addressing(self, instance_id, portsymbol):
-        pluginData = self.plugins[instance_id]
-        self.addressings.remove(pluginData['addressings'].pop(portsymbol))
-        if portsymbol == ":bypass":
-            pluginData['bypassCC'] = (-1, -1)
-        else:
-            pluginData['midiCCs'][portsymbol] = (-1, -1, 0.0, 1.0)
-        self.msg_callback("midi_map %s %s -1 -1 0.0 1.0" % (pluginData['instance'], portsymbol))
+            return is_plugin_bypassable(pluginData['uri'])
+        return portsymbol in pluginData['midiCCs'] and portsymbol not in pluginData['designations']
 
     def is_learning_midi(self, instance_id, portsymbol):
         return self.midi_learn is not None and (self.midi_learn.instance_id,
                                                 self.midi_learn.portsymbol) == (instance_id, portsymbol)
 
+    def start_midi_learn(self, instance_id, instance, portsymbol, minimum, maximum, websocket, callback):
+        learn = self.midi_learn = MidiLearn(instance_id, instance, portsymbol, websocket)
+
+        def learn_callback(ok):
+            if not ok and self.midi_learn is learn:
+                self.end_midi_learn(websocket)
+            callback(ok)
+
+        self.send_notmodified("midi_learn %d %s %f %f" % (instance_id, portsymbol, minimum, maximum),
+                              learn_callback, datatype='boolean')
+
     # Forget the waiting learn without telling mod-host.
     # Its client is told, unless that is the one asking.
     def forget_midi_learn(self, websocket=None):
         learn = self.midi_learn
-        if learn is None:
-            return
         self.midi_learn = None
-        if learn.websocket is None:
-            # started by address(), which had already dropped the old mapping
-            self.msg_callback("midi_map %s %s -1 -1 0.0 1.0" % (learn.instance, learn.portsymbol))
-        elif learn.websocket is not websocket:
-            self._tell(learn.websocket, "midi_learn_ended %s/%s" % (learn.instance, learn.portsymbol))
+        if learn is not None and learn.websocket is not None and learn.websocket is not websocket:
+            self.tell_client(learn.websocket, "midi_learn_ended %s/%s" % (learn.instance, learn.portsymbol))
 
     # End the waiting learn, and put back the mapping the parameter had.
     def end_midi_learn(self, websocket=None):
@@ -5908,7 +5925,7 @@ _:b%i
             return
         self.forget_midi_learn(websocket)
 
-        # mod-host learns in the parameter's own slot: only midi_unmap stops it from waiting.
+        # mod-host learns in the parameter's own slot: only midi_unmap stops it from waiting
         self.send_notmodified("midi_unmap %d %s" % (learn.instance_id, learn.portsymbol), datatype='boolean')
         old = self._midi_addressing(learn.instance_id, learn.portsymbol)
         if old is not None:
@@ -5924,103 +5941,8 @@ _:b%i
             return
         used = self._midi_addressing(instance_id, portsymbol)
         if used is not None:
-            self._tell(learn.websocket, "midi_learn_in_use %s/%s %i %i" % (self.plugins[instance_id]['instance'],
-                                                                           portsymbol,
-                                                                           used['midichannel'],
-                                                                           used['midicontrol']))
-
-    def ws_midi_learn(self, port, minimum, maximum, websocket):
-        self.end_midi_learn(websocket)
-
-        target = self._midi_mappable_port(port)
-        if target is None or minimum >= maximum:
-            self._tell(websocket, "midi_learn_ended %s" % port)
-            return
-
-        instance_id, instance, portsymbol = target
-        learn = self.midi_learn = MidiLearn(instance_id, instance, portsymbol, websocket)
-
-        def learn_callback(ok):
-            if not ok and self.midi_learn is learn:
-                self.end_midi_learn()
-
-        self.send_notmodified("midi_learn %d %s %f %f" % (instance_id, portsymbol, minimum, maximum),
-                              learn_callback, datatype='boolean')
-
-    def ws_midi_learn_cancel(self, port, websocket):
-        learn = self.midi_learn
-        if learn is not None and learn.websocket is websocket and port == learn.instance + "/" + learn.portsymbol:
-            self.end_midi_learn(websocket)
-
-    def ws_midi_learn_closed(self, websocket):
-        if self.midi_learn is not None and self.midi_learn.websocket is websocket:
-            self.end_midi_learn(websocket)
-
-    # Map a CC to a port. 'owner' is the port the client expects to lose that CC, or "-" for none.
-    # If that is out of date nothing changes, so that no mapping is lost without the user knowing.
-    def ws_midi_assign(self, port, channel, controller, minimum, maximum, owner, websocket):
-        def refuse():
-            self._tell(websocket, "midi_assign_refused %s" % port)
-
-        target = self._midi_mappable_port(port)
-        valid_cc = 0 <= channel <= 15 and (0 <= controller <= 127 or controller == MIDI_PITCHBEND_AS_CC)
-        if target is None or not valid_cc or minimum >= maximum or self.crashed:
-            refuse()
-            return
-
-        instance_id, instance, portsymbol = target
-        old = self._midi_addressing(instance_id, portsymbol)
-        actuator_uri = self.addressings.create_midi_cc_uri(channel, controller)
-
-        if old is None or old['actuator_uri'] != actuator_uri:
-            holders = [(a['instance_id'], a['port']) for a in self.addressings.midi_addressings.get(actuator_uri, [])]
-            names = [self.plugins[i]['instance'] + "/" + p for i, p in holders]
-            if owner not in (names or ["-"]):
-                refuse()
-                return
-        else:
-            holders = []
-
-        self.end_midi_learn(websocket)
-        self.mark_edited(False)
-
-        # mod-host only applies a CC to the first port that has it, so release before mapping
-        for held_id, held_symbol in holders:
-            self._forget_midi_addressing(held_id, held_symbol)
-            self.send_modified("midi_unmap %d %s" % (held_id, held_symbol), datatype='boolean')
-
-        if old is not None:
-            self.addressings.remove(old)
-        addressing = self._set_midi_addressing(instance_id, portsymbol, channel, controller, minimum, maximum)
-        pluginData = self.plugins[instance_id]
-
-        def map_callback(ok):
-            if pluginData['addressings'].get(portsymbol, None) is not addressing:
-                return
-            if ok:
-                self.msg_callback("midi_map %s %s %i %i %f %f" % (instance, portsymbol, channel, controller,
-                                                                  minimum, maximum))
-            else:
-                self._forget_midi_addressing(instance_id, portsymbol)
-                refuse()
-
-        self.send_modified("midi_map %d %s %i %i %f %f" % (instance_id, portsymbol, channel, controller,
-                                                           minimum, maximum), map_callback, datatype='boolean')
-
-    def ws_midi_unassign(self, port, websocket):
-        target = self._midi_mappable_port(port)
-        if target is None:
-            return
-        instance_id, _, portsymbol = target
-
-        if self.is_learning_midi(instance_id, portsymbol):
-            self.end_midi_learn(websocket)
-        if self._midi_addressing(instance_id, portsymbol) is None:
-            return
-
-        self.mark_edited(False)
-        self._forget_midi_addressing(instance_id, portsymbol)
-        self.send_modified("midi_unmap %d %s" % (instance_id, portsymbol), datatype='boolean')
+            self.tell_client(learn.websocket, "midi_learn_in_use %s/%s %i %i" % (
+                self.plugins[instance_id]['instance'], portsymbol, used['midichannel'], used['midicontrol']))
 
     # -----------------------------------------------------------------------------------------------------------------
 

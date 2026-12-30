@@ -29,6 +29,7 @@ GAIN = "/graph/amp/gain"
 TONE = "/graph/amp/tone"
 MIX = "/graph/delay/mix"
 BYPASS = "/graph/delay/:bypass"
+CV = "/cv/graph/lfo/out"
 
 
 class ModHost:
@@ -66,6 +67,9 @@ class ModHost:
         if self.learning == key:
             self.learning = None
         return self.slots.pop(key, None) is not None
+
+    def cv_unmap(self, instance_id, symbol):
+        return True
 
     def move(self, controller, value=0.5, channel=0):
         for (instance_id, symbol), (cc, _, _) in self.slots.items():
@@ -115,6 +119,8 @@ class HostMidiLearnTest(unittest.TestCase):
                         mock.patch.object(H.gen, "Task", task, create=True)):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.session = Session.__new__(Session)
+        self.session.host = h
         self.pedal = Client()
         self.other = Client()
 
@@ -134,10 +140,10 @@ class HostMidiLearnTest(unittest.TestCase):
         self.assertEqual(records, slots)
 
     def learn(self, port, client=None):
-        self.host.ws_midi_learn(port, 0.0, 1.0, client or self.pedal)
+        self.session.ws_midi_learn(port, 0.0, 1.0, client or self.pedal)
 
     def assign(self, port, controller, owner="-", minimum=0.0, maximum=1.0, channel=0):
-        self.host.ws_midi_assign(port, channel, controller, minimum, maximum, owner, self.pedal)
+        self.session.ws_midi_assign(port, channel, controller, minimum, maximum, owner, self.pedal)
 
     def address(self, port, actuator_uri):
         done = mock.Mock()
@@ -203,17 +209,28 @@ class HostMidiLearnTest(unittest.TestCase):
         self.assertEqual(self.saved(GAIN), (0, 20, 0.2, 0.8))
 
     def test_ports_that_cannot_be_mapped(self):
-        self.assign(TONE, 5)
-        self.host.plugins[self.host.mapper.get_id("/graph/amp")]['addressings']['tone'] = {'actuator_uri': "/cv/x"}
-        for port in ("/graph/gone/x", "/graph/amp/gone", "/graph/amp/enabled", TONE):
+        for port in ("/graph/gone/x", "/graph/amp/gone", "/graph/amp/enabled"):
             self.learn(port)
             self.assign(port, 9)
             self.assertEqual(self.pedal.told, ["midi_learn_ended " + port, "midi_assign_refused " + port])
             del self.pedal.told[:]
-        self.assertNotIn("gone", " ".join(self.modhost.received))
-        # put the record back for tearDown
+        self.assertEqual(self.modhost.received, [])
+
+    def test_mapping_of_another_type_goes_once_a_cc_is_learned(self):
         amp = self.host.plugins[self.host.mapper.get_id("/graph/amp")]
-        amp['addressings']['tone'] = self.host.addressings.midi_addressings["/midi-custom_Ch.1_CC#5"][0]
+        cv = {'actuator_uri': CV, 'instance_id': self.host.mapper.get_id("/graph/amp"), 'port': "tone"}
+        for change in (lambda: self.modhost.move(20), lambda: self.assign(TONE, 21)):
+            amp['addressings']['tone'] = cv
+            self.host.addressings.cv_addressings[CV] = {'name': "LFO", 'addrs': [cv]}
+            self.learn(TONE)
+            self.session.ws_midi_learn_cancel(TONE, self.pedal)
+            self.assertIs(amp['addressings']['tone'], cv)
+            self.learn(TONE)
+            change()
+            self.assertEqual(self.host.addressings.cv_addressings[CV]['addrs'], [])
+            self.assertIn("cv_unmap %d tone" % cv['instance_id'], self.modhost.received)
+            self.assertIn(self.cc(TONE), (20, 21))
+            self.session.ws_midi_unassign(TONE, self.pedal)
 
     # ending a learn
 
@@ -221,7 +238,7 @@ class HostMidiLearnTest(unittest.TestCase):
         self.assign(GAIN, 20, minimum=0.2, maximum=0.8)
         del self.sent[:]
         self.learn(GAIN)
-        self.host.ws_midi_learn_cancel(GAIN, self.pedal)
+        self.session.ws_midi_learn_cancel(GAIN, self.pedal)
         self.modhost.move(30)
         self.assertEqual(self.maps(), [])
         self.assertEqual(self.cc(GAIN), 20)
@@ -229,14 +246,13 @@ class HostMidiLearnTest(unittest.TestCase):
 
     def test_only_its_client_can_cancel(self):
         self.learn(GAIN)
-        self.host.ws_midi_learn_cancel(GAIN, self.other)
-        self.host.ws_midi_learn_cancel(MIX, self.pedal)
+        self.session.ws_midi_learn_cancel(GAIN, self.other)
+        self.session.ws_midi_learn_cancel(MIX, self.pedal)
         self.modhost.move(20)
         self.assertEqual(self.cc(GAIN), 20)
 
     def test_closed_socket_cancels_its_own(self):
-        session = Session.__new__(Session)
-        session.host = self.host
+        session = self.session
         session.websockets = [self.pedal, self.other, Client()]
         self.assign(GAIN, 20)
         self.learn(GAIN)
@@ -259,7 +275,7 @@ class HostMidiLearnTest(unittest.TestCase):
         late = []
         self.modhost.report = late.append
         self.modhost.move(30)
-        self.host.ws_midi_learn_cancel(GAIN, self.pedal)
+        self.session.ws_midi_learn_cancel(GAIN, self.pedal)
         self.host.process_read_message_body(late[0])
         self.assertEqual(self.cc(GAIN), 20)
 
@@ -311,7 +327,7 @@ class HostMidiLearnTest(unittest.TestCase):
         for port in (GAIN, BYPASS):
             self.assign(port, 7)
             self.assign(port, 7, minimum=0.2, maximum=0.8)
-            self.host.ws_midi_unassign(port, self.pedal)
+            self.session.ws_midi_unassign(port, self.pedal)
             self.assertIsNone(self.cc(port))
         self.assertEqual(self.pedal.told, [])
 
@@ -330,7 +346,7 @@ class HostMidiLearnTest(unittest.TestCase):
     def test_unassign_ends_a_learn_on_the_same_port(self):
         self.assign(GAIN, 7)
         self.learn(GAIN)
-        self.host.ws_midi_unassign(GAIN, self.pedal)
+        self.session.ws_midi_unassign(GAIN, self.pedal)
         self.assertIsNone(self.cc(GAIN))
 
     # sharing with address(), which the web page uses
@@ -353,7 +369,8 @@ class HostMidiLearnTest(unittest.TestCase):
     def test_ours_ends_a_browser_learn(self):
         self.address(MIX, H.kMidiLearnURI)
         self.learn(GAIN)
-        self.assertEqual(self.maps(), ["/graph/delay mix -1 -1 0.0 1.0"])
+        self.modhost.move(30)
+        self.assertEqual((self.cc(GAIN), self.cc(MIX)), (30, None))
 
     def test_browser_unlearn_while_learning(self):
         for start in (lambda: self.learn(GAIN), lambda: self.address(GAIN, H.kMidiLearnURI)):
