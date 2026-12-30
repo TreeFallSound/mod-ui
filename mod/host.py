@@ -386,7 +386,7 @@ class Host(object):
         if not self._mainfile_stale and self._matches_snapshot(snapshot):
             self.pedalboard_edited = False
 
-    # snapshot_load skips some values (momentary, trigger, absent from an old file).
+    # snapshot_load skips some values: momentary, trigger, or a plugin or file the snapshot lacks.
     def _matches_snapshot(self, snapshot):
         for instance_id, pluginData in self.plugins.items():
             if instance_id == PEDALBOARD_INSTANCE_ID:

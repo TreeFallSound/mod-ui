@@ -120,7 +120,6 @@ class HostEditedTest(unittest.TestCase):
     def _board_with_snapshots(self, gain_b=0.2):
         h = self.host
         h.descriptor = {}
-        h._mainfile_stale = False
         plugin = h.plugins[self.instance_id]
         plugin.update(instance=INSTANCE, ports={'gain': 0.1}, parameters={}, preset="", designations=())
         h.plugins[H.PEDALBOARD_INSTANCE_ID] = {'preset': ""}
