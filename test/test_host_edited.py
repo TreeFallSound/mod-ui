@@ -169,6 +169,20 @@ class HostEditedTest(unittest.TestCase):
         self.assertTrue(self.host.pedalboard_edited)
         self.assertFalse(self.host.snapshot_edited)
 
+    def test_a_port_newer_than_a_snapshot_gets_the_boards_value(self):
+        self._board_with_snapshots()
+        h = self.host
+        h.plugins[self.instance_id]['ports']['quality'] = 1.0
+        h.pedalboard_snapshots[0]['data']['amp']['ports']['quality'] = 1.0
+        with tempfile.TemporaryDirectory() as bundle:
+            with open(os.path.join(bundle, "snapshots.json"), "w") as fh:
+                H.json.dump({'current': 0, 'snapshots': h.pedalboard_snapshots}, fh)
+            h.load_pb_snapshots(bundle)
+        self.session.ws_parameter_set(INSTANCE + "/quality", 0.5, None)
+        self._load(1)
+        self.assertEqual(h.plugins[self.instance_id]['ports'], {'gain': 0.2, 'quality': 1.0})
+        self.assertFalse(h.pedalboard_edited or h.snapshot_edited)
+
     def test_a_value_the_load_skips_keeps_the_board_edited(self):
         self._board_with_snapshots()
         del self.host.pedalboard_snapshots[1]['data']['amp']['ports']['gain']
