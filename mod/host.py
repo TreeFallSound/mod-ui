@@ -5619,6 +5619,8 @@ _:b%i
                         actuator_uri = None
 
                     else:
+                        self.addressings.remove(old_addressing)
+
                         if portsymbol == ":bypass":
                             pluginData['bypassCC'] = (channel, controller)
                         else:
