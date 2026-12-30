@@ -32,6 +32,7 @@ class HostMidiMappingsTest(unittest.TestCase):
         h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
         h.msg_callback = lambda msg: None
         h.send_modified = lambda msg, callback, datatype: callback(True)
+        h.midi_learn = None
         h.mapper = H.InstanceIdMapper()
         h.addressings = Addressings()
         self.instance_id = h.mapper.get_id(INSTANCE)
@@ -44,6 +45,7 @@ class HostMidiMappingsTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def learn(self, port):
+        self.host.midi_learn = H.MidiLearn(self.instance_id, INSTANCE, port, None)
         self.host.process_read_message_body("midi_mapped %d %s 0 7 0.5 0.0 1.0" % (self.instance_id, port))
 
     def address(self, port, actuator_uri, minimum=0.0, maximum=1.0):

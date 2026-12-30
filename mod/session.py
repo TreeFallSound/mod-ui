@@ -9,6 +9,7 @@ from tornado import iostream, gen
 from tornado.ioloop import IOLoop, PeriodicCallback
 
 from mod import safe_json_load, TextFileFlusher
+from mod.addressings import kMidiLearnURI, kMidiUnlearnURI, MIDI_PITCHBEND_AS_CC
 from mod.development import FakeHost, FakeHMI
 from mod.hmi import HMI
 from mod.recorder import Recorder
@@ -284,6 +285,10 @@ class Session(object):
         except ValueError:
             pass
 
+        learn = self.host.midi_learn
+        if learn is not None and learn.websocket is ws:
+            self.host.end_midi_learn(ws)
+
         # if this is the last socket, end ui session
         if len(self.websockets) == 0:
             self.host.end_session(callback)
@@ -338,6 +343,40 @@ class Session(object):
         if self.host.web_data_ready_counter == counter and not self.host.web_data_ready_ok:
             self.host.web_data_ready_ok = True
             self.host.send_output_data_ready(None, None)
+
+    # MIDI mapping, see docs/midi-binding.md
+    # These are Host.address() with the client attached, which is told when it can't be done.
+    def ws_midi_learn(self, port, minimum, maximum, ws):
+        self._ws_midi_address(port, kMidiLearnURI, minimum, maximum, "-", ws, "midi_learn_ended")
+
+    def ws_midi_learn_cancel(self, port, ws):
+        learn = self.host.midi_learn
+        if learn is not None and learn.websocket is ws and port == learn.instance + "/" + learn.portsymbol:
+            self.host.end_midi_learn(ws)
+
+    def ws_midi_assign(self, port, channel, controller, minimum, maximum, owner, ws):
+        if not (0 <= channel <= 15 and (0 <= controller <= 127 or controller == MIDI_PITCHBEND_AS_CC)):
+            self.host.tell_client(ws, "midi_assign_refused " + port)
+            return
+        actuator_uri = self.host.addressings.create_midi_cc_uri(channel, controller)
+        self._ws_midi_address(port, actuator_uri, minimum, maximum, owner, ws, "midi_assign_refused")
+
+    def ws_midi_unassign(self, port, ws):
+        self._ws_midi_address(port, kMidiUnlearnURI, 0.0, 1.0, "-", ws, "midi_assign_refused")
+
+    def _ws_midi_address(self, port, actuator_uri, minimum, maximum, owner, ws, refusal):
+        def callback(ok):
+            if not ok:
+                self.host.tell_client(ws, "%s %s" % (refusal, port))
+            elif actuator_uri != kMidiLearnURI:
+                self.host.mark_edited(False)
+
+        instance, portsymbol = port.rsplit("/", 1)
+        if minimum >= maximum or not self.host.can_map_midi(instance, portsymbol):
+            callback(False)
+            return
+        self.host.address(instance, portsymbol, actuator_uri, "", minimum, maximum, minimum, 0,
+                          {'websocket': ws, 'midi_owner': owner}, callback)
 
     # Set a plugin parameter
     # We use ":bypass" symbol for on/off state

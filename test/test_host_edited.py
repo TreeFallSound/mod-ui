@@ -33,6 +33,7 @@ class HostEditedTest(unittest.TestCase):
         h = self.host = H.Host.__new__(H.Host)
         h.msg_callback = self.sent.append
         h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
+        h.midi_learn = None
         h.mapper = H.InstanceIdMapper()
         self.instance_id = h.mapper.get_id(INSTANCE)
         h.plugins = {self.instance_id: {'ports': {}, 'midiCCs': {}, 'addressings': {}, 'bypassed': False}}
@@ -83,6 +84,7 @@ class HostEditedTest(unittest.TestCase):
         self.assertFalse(self.host.snapshot_edited)
 
     def test_midi_learn_edits_board(self):
+        self.host.midi_learn = H.MidiLearn(self.instance_id, INSTANCE, "gain", None)
         self.host.process_read_message_body("midi_mapped %d gain 0 7 0.5 0.0 1.0" % self.instance_id)
         self.assertTrue(self.host.pedalboard_edited)
         self.assertFalse(self.host.snapshot_edited)

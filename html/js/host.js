@@ -369,6 +369,11 @@ $('document').ready(function() {
             var minimum  = parseFloat(data[4])
             var maximum  = parseFloat(data[5])
 
+            if (channel < 0 && control < 0) {
+                desktop.hardwareManager.removeMidiMapping(instance, symbol)
+                return
+            }
+
             if (channel < 0 || control < 0 || minimum >= maximum) {
                 console.log("WARNING: Received MIDI mapping with invalid values, ignored")
                 return

@@ -64,6 +64,7 @@ class HostMidiWiringTest(unittest.TestCase):
         h = self.host = H.Host.__new__(H.Host)
         h._pedalboard_modified = h._pedalboard_edited = h._snapshot_edited = False
         h.pedalboard_teleports_gen = 0
+        h.midi_learn = None
         self.msgs = []
         h.msg_callback = lambda msg, *a, **k: self.msgs.append(msg)
         h.send_notmodified = lambda *a, **k: None
