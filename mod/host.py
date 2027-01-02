@@ -413,6 +413,7 @@ class Host(object):
         self.writesock = None
         self.crashed = False
         self.connected = False
+        self.startup_reply_received = False
         self._queue = []
         self._idle = True
         self.profile_applied = False
@@ -1292,6 +1293,7 @@ class Host(object):
 
         # Disable plugin processing while initializing
         yield gen.Task(self.send_notmodified, "feature_enable processing 0", datatype='boolean')
+        self.startup_reply_received = True
 
         # Remove all plugins, non-waiting
         self.send_notmodified("remove -1")

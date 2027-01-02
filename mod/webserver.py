@@ -3690,22 +3690,26 @@ def prepare(isModApp = False):
 
     application.listen(DEVICE_WEBSERVER_PORT, address=("127.0.0.1" if DESKTOP else "0.0.0.0"))
 
-    def checkhost():
+    # TCP can connect while mod-host is still stuck serving the previous client.
+    # Only bound the first reply, not the pedalboard load that follows.
+    host_timeout = 5
+
+    def checkhost(deadline=None):
         if SESSION.host.readsock is None or SESSION.host.writesock is None:
+            logging.error("Host failed to initialize, is the backend running?")
+        elif SESSION.host.connected and (isModApp or SESSION.host.startup_reply_received):
+            return
+        else:
+            if deadline is None:
+                deadline = ioinstance.time() + host_timeout
+            if isModApp or ioinstance.time() < deadline:
+                ioinstance.call_later(0.2, checkhost, deadline)
+                return
+            logging.error("No reply from mod-host after %d seconds during startup", host_timeout)
 
-            if SESSION.host.readsock is None:
-                print("Readsock none")
-
-            if SESSION.host.writesock is None:
-                print("Writesock none")
-
-            print("Host failed to initialize, is the backend running?")
-            SESSION.host.close_jack()
-            if not isModApp:
-                sys.exit(1)
-
-        elif not SESSION.host.connected:
-            ioinstance.call_later(0.2, checkhost)
+        SESSION.host.close_jack()
+        if not isModApp:
+            sys.exit(1)
 
     ioinstance = IOLoop.instance()
     ioinstance.add_callback(checkhost)
