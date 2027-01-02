@@ -1,0 +1,101 @@
+/* SPDX-FileCopyrightText: 2026 pi-Stomp
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The stylesheet of the Controls page. Each rule starts at #controls-page, or
+ * the legacy rules for bare elements win.
+ */
+
+:root {
+  --ctl-bg: #111;
+  --ctl-rail: #2c2c2c;
+  --ctl-row: #1d1d1d;
+  --ctl-board: #222;
+  --ctl-selected: #883996;
+  --ctl-standard: #bbb;
+  --ctl-device: #7cc4ee;
+  --ctl-device-tint: #14293a;
+  --ctl-pedalboard: #ffb347;
+  --ctl-pedalboard-tint: #2f2614;
+  --ctl-focus: #e8e8e8;
+}
+
+#main-menu #mod-controls {
+  background: url(../../../img/icn-controls.svg) center / 36px no-repeat;
+  opacity: 0.33;
+  transition: all 0.33s;
+}
+#main-menu #mod-controls:hover, #main-menu #mod-controls.selected { background-color: #000; opacity: 1; }
+
+#controls-page {
+  position: absolute; top: 0; bottom: 45px; left: 0; right: 0; z-index: 2;
+  overflow: hidden;
+  background: var(--ctl-bg); color: #fff; font-size: 15px; line-height: 1.3;
+}
+/* The window manager writes display:block on the page itself. */
+#controls-page .ctl-page { display: flex; height: 100%; }
+#controls-page *, #controls-page *::before { box-sizing: border-box; }
+#controls-page h2, #controls-page h3, #controls-page p { margin: 0; color: #fff; text-transform: none; }
+#controls-page h2 { flex: 1; font-size: 28px; font-weight: 700; }
+#controls-page h3 { font-size: 15px; font-weight: 700; }
+#controls-page button, #controls-page select {
+  margin: 0; border: 0; border-radius: 0; box-shadow: none;
+  color: inherit; font-size: 15px; cursor: pointer;
+}
+/* main.less takes every outline off. See docs/frontend-architecture.md, 4.10. */
+#controls-page :focus { outline: 2px solid var(--ctl-focus) !important; outline-offset: -2px; }
+#controls-page :focus:not(:focus-visible) { outline: 0 !important; }
+
+#controls-page .ctl-icon {
+  flex: none; width: 62px; height: 43px;
+  background: #fff;
+  -webkit-mask: url(../../../img/icn-controls.svg) center / contain no-repeat;
+  mask: url(../../../img/icn-controls.svg) center / contain no-repeat;
+}
+
+/* The list on the left */
+#controls-page .ctl-rail { flex: none; width: 25%; min-width: 230px; max-width: 355px; display: flex; flex-direction: column; background: var(--ctl-rail); }
+#controls-page .ctl-rail button { width: 100%; padding: 0 10px 0 12px; display: flex; align-items: center; gap: 8px; font-weight: 700; text-align: left; }
+#controls-page .ctl-rail button:hover { filter: brightness(1.3); }
+#controls-page .ctl-device { flex: none; min-height: 62px; margin-bottom: 10px; background: #4a4a4a; }
+#controls-page .ctl-device .ctl-name { font-size: 20px; }
+#controls-page .ctl-boards { flex: 1; min-height: 0; overflow-y: auto; }
+#controls-page .ctl-board { min-height: 36px; margin-bottom: 1px; background: var(--ctl-board); }
+#controls-page .ctl-rail button[aria-pressed=true] { background: var(--ctl-selected); }
+#controls-page .ctl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#controls-page .ctl-loaded { color: #ddd; font-size: 13px; }
+#controls-page .ctl-count { min-width: 22px; padding: 3px 6px; background: var(--ctl-bg); font-size: 13px; text-align: center; }
+
+/* The settings */
+#controls-page .ctl-main { flex: 1; min-width: 0; padding: 16px 24px 32px; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; }
+#controls-page .ctl-title { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+#controls-page .ctl-file { height: 36px; padding: 0 14px; border: 1px solid #888; background: transparent; font-weight: 700; }
+#controls-page .ctl-file[aria-expanded=true] { background: var(--ctl-selected); }
+#controls-page .ctl-error { padding: 12px; background: #5a1a22; }
+#controls-page .ctl-error:empty { position: absolute; padding: 0; }
+#controls-page section { display: flex; flex-direction: column; gap: 1px; }
+#controls-page section > h3 { padding-bottom: 6px; }
+#controls-page .ctl-head, #controls-page .ctl-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+#controls-page .ctl-head { padding-bottom: 6px; color: #bbb; font-size: 13px; }
+#controls-page .ctl-head span { padding-left: 12px; }
+#controls-page .ctl-row { align-items: center; min-height: 44px; background: var(--ctl-row); }
+#controls-page .ctl-row strong { padding-left: 12px; font-size: 16px; }
+#controls-page .ctl-chords { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1px 8px; }
+#controls-page .ctl-chords .ctl-row { grid-template-columns: 96px minmax(0, 1fr); }
+#controls-page .ctl-add { align-self: flex-start; height: 36px; margin-top: 8px; padding: 0 12px; background: var(--ctl-row); }
+
+#controls-page .ctl-cell { display: flex; align-items: center; min-width: 0; color: var(--ctl-standard); }
+#controls-page .ctl-cell select { flex: 1; width: 0; min-width: 0; height: 44px; padding: 0 8px; background: transparent; opacity: 1; text-overflow: ellipsis; }
+#controls-page .ctl-cell option { background: var(--ctl-row); color: #fff; font-weight: 400; }
+#controls-page .ctl-mark { flex: none; width: 44px; height: 44px; display: grid; place-items: center; }
+#controls-page .ctl-mark button { width: 44px; height: 44px; padding: 0; background: transparent; color: #ddd; font-size: 22px; }
+#controls-page .ctl-mark .ctl-icon { width: 30px; height: 21px; background: var(--ctl-device); }
+#controls-page .ctl-cell.ctl-from-device { color: var(--ctl-device); }
+#controls-page .ctl-cell.ctl-from-pedalboard { color: var(--ctl-pedalboard); }
+#controls-page .ctl-cell.ctl-set select { font-weight: 700; }
+#controls-page .ctl-cell.ctl-set.ctl-from-device select { background: var(--ctl-device-tint); }
+#controls-page .ctl-cell.ctl-set.ctl-from-pedalboard select { background: var(--ctl-pedalboard-tint); }
+
+/* The file */
+#controls-page .ctl-text { flex: none; width: 25%; min-width: 260px; padding: 28px 20px; overflow: auto; background: #000; }
+#controls-page .ctl-text pre { margin: 16px 0 0; padding: 0; border: 0; background: none; color: #ddd; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#controls-page .ctl-text pre { font-family: ui-monospace, Menlo, Consolas, monospace !important; }

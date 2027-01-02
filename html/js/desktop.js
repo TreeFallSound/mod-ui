@@ -45,6 +45,8 @@ function Desktop(elements) {
         fileManagerBoxTrigger: $('<div>'),
         sfzBuilderBox: $('<div>'),
         sfzBuilderBoxTrigger: $('<div>'),
+        controlsBox: $('<div>'),
+        controlsBoxTrigger: $('<div>'),
         performanceBox: $('<div>'),
         performanceBoxTrigger: $('<div>'),
         pedalboardBox: $('<div>'),
@@ -816,6 +818,10 @@ function Desktop(elements) {
                                                   elements.fileManagerBoxTrigger)
     this.sfzBuilderBox = self.makeSfzBuilderBox(elements.sfzBuilderBox,
                                                 elements.sfzBuilderBoxTrigger)
+    this.controlsBox = elements.controlsBox.controlsBox({
+        trigger: elements.controlsBoxTrigger,
+        windowManager: this.windowManager,
+    })
 
     this.getPluginsData = function (uris, callback, errorCallback) {
         $.ajax({
@@ -1407,6 +1413,7 @@ function Desktop(elements) {
     elements.patchstorageBoxTrigger.statusTooltip()
     elements.fileManagerBoxTrigger.statusTooltip()
     elements.sfzBuilderBoxTrigger.statusTooltip()
+    elements.controlsBoxTrigger.statusTooltip()
 
     this.upgradeWindow = elements.upgradeWindow.upgradeWindow({
         icon: elements.upgradeIcon,

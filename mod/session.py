@@ -9,6 +9,7 @@ from tornado import iostream, gen
 from tornado.ioloop import IOLoop, PeriodicCallback
 
 from mod import safe_json_load, TextFileFlusher
+from mod.controls import ControlsRelay
 from mod.development import FakeHost, FakeHMI
 from mod.hmi import HMI
 from mod.recorder import Recorder
@@ -74,6 +75,7 @@ class Session(object):
         self.screenshot_needed = False
         self.screenshot_generator = ScreenshotGenerator()
         self.websockets = []
+        self.controls = ControlsRelay()
 
         # Used in mod-app to know when the current pedalboard changed
         self.pedalboard_changed_callback = lambda ok,bundlepath,title:None
@@ -279,6 +281,7 @@ class Session(object):
 
     # Webbrowser page closed
     def websocket_closed(self, ws, callback):
+        self.controls.closed(ws)
         try:
             self.websockets.remove(ws)
         except ValueError:
@@ -331,6 +334,15 @@ class Session(object):
 
     # Receive data ready, with matching counter value
     # This indicates web browser side is ready to receive more events
+    def ws_client_hello(self, name, ws):
+        # anything else on this machine is local too, so pi-Stomp says who it is
+        if name == "pistomp" and getattr(ws, '_is_local', False):
+            self.controls.connected(ws)
+
+    def ws_controls_changed(self, where, ws):
+        if self.controls.is_pistomp(ws):
+            self.msg_callback_broadcast("controls_changed %s" % where, ws)
+
     def ws_data_ready(self, counter, ws):
         ws._meter_ready = True
         # Guard: if the timer already fired and sent output_data_ready, web_data_ready_ok

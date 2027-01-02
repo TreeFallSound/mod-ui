@@ -66,6 +66,7 @@ from mod import (
 from mod import pedalboard_share
 from mod.backup import backup_flags, backup_message
 from mod.bank import list_banks, save_banks, remove_pedalboard_from_banks
+from mod.controls import ControlsError, board_path, board_paths
 from mod.patchstorage_share import PatchstorageClient, PatchstorageError, bump_revision, read_bundle_metadata, read_snapshot_names
 from mod.sfzbuilder import (
     AUDIO_EXTENSIONS, SIDECAR_NAME,
@@ -1593,6 +1594,15 @@ class ServerWebSocket(websocket.WebSocketHandler):
             self._meter_ready = True
             return
 
+        elif cmd == "client_hello":
+            SESSION.ws_client_hello(data[1], self)
+
+        elif cmd == "controls_reply":
+            SESSION.controls.replied(self, data[1])
+
+        elif cmd == "controls_changed":
+            SESSION.ws_controls_changed(data[1], self)
+
         elif cmd == "param_set":
             data  = data[1].split(" ",2)
             port  = data[0]
@@ -1686,6 +1696,61 @@ class ServerWebSocket(websocket.WebSocketHandler):
 
         else:
             print("Unexpected command received over websocket")
+
+class ControlsHandler(JsonRequestHandler):
+    """What each footswitch, knob and pedal does. pi-Stomp answers, see mod/controls.py."""
+    @gen.coroutine
+    def ask(self, **request):
+        try:
+            reply = yield SESSION.controls.request(request)
+        except ControlsError as e:
+            self.refuse(e)
+            return
+        self.set_header("Cache-Control", "no-store")
+        self.write(reply)
+
+    def refuse(self, error):
+        self.set_status(error.status)
+        self.write({'error': str(error)})
+
+    def where(self, scope, bundlepath):
+        if scope == "device":
+            return {'scope': scope}
+        if scope != "pedalboard":
+            raise ControlsError(400, "Unknown scope")
+        return {'scope': scope, 'bundle': board_path(bundlepath, LV2_PEDALBOARDS_DIR)}
+
+class ControlsModel(ControlsHandler):
+    @gen.coroutine
+    def get(self):
+        try:
+            where = self.where(self.get_argument('scope'), self.get_argument('bundlepath', ''))
+        except ControlsError as e:
+            self.refuse(e)
+            return
+        yield self.ask(op="get", **where)
+
+class ControlsSave(ControlsHandler):
+    # a null value removes the setting
+    @gen.coroutine
+    def post(self):
+        try:
+            data = json.loads(self.request.body.decode("utf-8"))
+            request = dict((k, data[k]) for k in ('control', 'gesture', 'value', 'revision'))
+            where = self.where(data['scope'], data.get('bundlepath') or '')
+        except ControlsError as e:
+            self.refuse(e)
+            return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.refuse(ControlsError(400, "Bad request"))
+            return
+        request.update(where)
+        yield self.ask(op="save", **request)
+
+class ControlsSummary(ControlsHandler):
+    @gen.coroutine
+    def get(self):
+        yield self.ask(op="summary", bundles=board_paths(LV2_PEDALBOARDS_DIR))
 
 class PackageUninstall(JsonRequestHandler):
     @web.asynchronous
@@ -3524,6 +3589,10 @@ application = web.Application(
             (r"/pedalboard/transport/set_sync_mode/*(/[A-Za-z0-9_:/]+[^/])/?", PedalboardTransportSetSyncMode),
 
             # Pedalboard Snapshot handling
+            (r"/controls/?", ControlsModel),
+            (r"/controls/save/?", ControlsSave),
+            (r"/controls/summary/?", ControlsSummary),
+
             (r"/snapshot/save", SnapshotSave),
             (r"/snapshot/saveas", SnapshotSaveAs),
             (r"/snapshot/rename", SnapshotRename),
