@@ -661,43 +661,88 @@ bool has_duox_split_spdif(void)
 
 // --------------------------------------------------------------------------------------------------------
 
-bool connect_jack_ports(const char* port1, const char* port2)
+static bool jack_port_pair(const char* port1, const char* port2,
+                           jack_port_t** output, jack_port_t** input)
 {
-    if (gClient == nullptr)
+    jack_port_t* const p1 = jack_port_by_name(gClient, port1);
+    jack_port_t* const p2 = jack_port_by_name(gClient, port2);
+    if (p1 == nullptr || p2 == nullptr || p1 == p2)
         return false;
 
-    int ret;
+    const int flags1 = jack_port_flags(p1);
+    const int flags2 = jack_port_flags(p2);
+    if ((flags1 & JackPortIsOutput) && (flags2 & JackPortIsInput))
+    {
+        *output = p1;
+        *input = p2;
+    }
+    else if ((flags2 & JackPortIsOutput) && (flags1 & JackPortIsInput))
+    {
+        *output = p2;
+        *input = p1;
+    }
+    else
+        return false;
 
-    ret = jack_connect(gClient, port1, port2);
-    if (ret == 0 || ret == EEXIST)
+    return strcmp(jack_port_type(*output), jack_port_type(*input)) == 0;
+}
+
+static bool jack_ports_connected(const jack_port_t* output, const char* input)
+{
+    const char** const connections = jack_port_get_all_connections(gClient, output);
+    if (connections == nullptr)
+        return false;
+
+    bool connected = false;
+    for (int i = 0; connections[i] != nullptr; ++i)
+    {
+        if (strcmp(connections[i], input) == 0)
+        {
+            connected = true;
+            break;
+        }
+    }
+
+    jack_free(connections);
+    return connected;
+}
+
+bool connect_jack_ports(const char* port1, const char* port2)
+{
+    if (gClient == nullptr || port1 == nullptr || port2 == nullptr)
+        return false;
+
+    jack_port_t* output = nullptr;
+    jack_port_t* input = nullptr;
+    if (!jack_port_pair(port1, port2, &output, &input))
+        return false;
+
+    const char* const output_name = jack_port_name(output);
+    const char* const input_name = jack_port_name(input);
+    if (output_name == nullptr || input_name == nullptr)
+        return false;
+
+    if (jack_ports_connected(output, input_name))
         return true;
 
-    ret = jack_connect(gClient, port2, port1);
-    if (ret == 0 || ret == EEXIST)
-        return true;
-
-    return false;
+    const int ret = jack_connect(gClient, output_name, input_name);
+    return ret == 0 || ret == EEXIST;
 }
 
 bool connect_jack_midi_output_ports(const char* port)
 {
-    if (gClient == nullptr)
+    if (gClient == nullptr || port == nullptr)
         return false;
 
-    int ret;
-
     if (jack_port_by_name(gClient, "mod-midi-broadcaster:in") != nullptr)
-    {
-        ret = jack_connect(gClient, port, "mod-midi-broadcaster:in");
-        return (ret == 0 || ret == EEXIST);
-    }
+        return connect_jack_ports(port, "mod-midi-broadcaster:in");
 
     if (const char** const ports = jack_get_ports(gClient, "",
                                                   JACK_DEFAULT_MIDI_TYPE,
                                                   JackPortIsPhysical | JackPortIsInput))
     {
-        for (int i=0; ports[i] != nullptr; ++i)
-            jack_connect(gClient, port, ports[i]);
+        for (int i = 0; ports[i] != nullptr; ++i)
+            connect_jack_ports(port, ports[i]);
 
         jack_free(ports);
         return true;
@@ -708,15 +753,21 @@ bool connect_jack_midi_output_ports(const char* port)
 
 bool disconnect_jack_ports(const char* port1, const char* port2)
 {
-    if (gClient == nullptr)
+    if (gClient == nullptr || port1 == nullptr || port2 == nullptr)
         return false;
 
-    if (jack_disconnect(gClient, port1, port2) == 0)
-        return true;
-    if (jack_disconnect(gClient, port2, port1) == 0)
-        return true;
+    jack_port_t* output = nullptr;
+    jack_port_t* input = nullptr;
+    if (!jack_port_pair(port1, port2, &output, &input))
+        return false;
 
-    return false;
+    const char* const output_name = jack_port_name(output);
+    const char* const input_name = jack_port_name(input);
+    if (output_name == nullptr || input_name == nullptr ||
+        !jack_ports_connected(output, input_name))
+        return false;
+
+    return jack_disconnect(gClient, output_name, input_name) == 0;
 }
 
 bool disconnect_all_jack_ports(const char* portname)
