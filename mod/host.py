@@ -4716,6 +4716,7 @@ class Host(object):
 
             # create bundle path
             os.mkdir(bundlepath)
+            self._copy_pistomp_config(self.pedalboard_path, bundlepath)
             self.pedalboard_path = bundlepath
 
         # Unlike upstream, a save also captures the current snapshot: load applies it over the main file.
@@ -4737,6 +4738,17 @@ class Host(object):
         self.send_notmodified("state_save \"{}\"".format(bundlepath), state_saved_cb, datatype='boolean')
 
         return bundlepath, newTitle
+
+    @staticmethod
+    def _copy_pistomp_config(source, bundlepath):
+        """Copy the top-level .yml files. pi-Stomp owns them; mod-ui never reads them."""
+        for name in os.listdir(source) if os.path.isdir(source) else ():
+            path = os.path.join(source, name)
+            if name.endswith(".yml") and os.path.isfile(path):
+                try:
+                    shutil.copy2(path, os.path.join(bundlepath, name))
+                except OSError:
+                    logging.exception("[host] could not copy %s to the new pedalboard", path)
 
     def save_state_to_ttl(self, bundlepath, title, titlesym):
         self.save_state_manifest(bundlepath, titlesym)
