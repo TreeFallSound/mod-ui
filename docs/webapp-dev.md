@@ -127,6 +127,7 @@ Messages pi-stomp receives and handles (`../pi-stomp/modalapi/ws_protocol.py` de
 Messages pi-stomp **sends** over the WebSocket:
 - `param_set /graph/<instance>/<symbol> <value>` — parameter change from encoder or LCD (`modhandler.py:1050`)
 - `transport-bpm <value>` — tap tempo BPM
+- `recording-start` / `recording-stop` — start or stop session recording; the result is broadcast as `recording start` / `recording stop`, or `recording error <reason>` to the requester
 
 Parameter sets also go via a dedicated REST endpoint:
 - `GET /effect/parameter/pi_stomp_set/<instance>/<symbol>?value=<v>`

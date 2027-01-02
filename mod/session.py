@@ -261,7 +261,8 @@ class Session(object):
             self.websockets.append(ws)
             self.host.open_connection_if_needed(ws)
             if self.recorder.recording:
-                ws.write_message("recording start %s" % self.recorder.filename)
+                elapsed = time.time() - self.recorder.tstamp
+                ws.write_message("recording start %s %.1f" % (self.recorder.filename, elapsed))
             # a "data_ready" sent before this socket was registered reached nobody, ask again.
             # Same dispatch as host.py's: a local (pi-stomp) or backgrounded socket must not be
             # handed the pending ack, and the socket that takes it owes the echo.
@@ -318,6 +319,18 @@ class Session(object):
     # Recorder process died unexpectedly (disk full, JACK gone, ...)
     def _recording_crashed(self, filename, duration):
         self.msg_callback("recording stop %s %.1f" % (filename, duration))
+
+    # Start/stop recording from a WebSocket client. Failures are reported to
+    # the requesting socket; successful changes broadcast to every socket.
+    def ws_recording_start(self, ws):
+        ok, result = self.web_recording_start()
+        if not ok:
+            ws.write_message("recording error %s" % result)
+
+    def ws_recording_stop(self, ws):
+        filename, _duration = self.web_recording_stop()
+        if filename is None:
+            ws.write_message("recording error not recording")
 
     # Current recording state, for a client to resync on page load / reconnect
     def web_recording_status(self):
