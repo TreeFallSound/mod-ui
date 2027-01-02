@@ -116,6 +116,8 @@ setup(name = 'mod',
                     # needs two lines here. The globs below are not recursive.
                     (('share/mod/html/js/app/sfzbuilder'), glob('html/js/app/sfzbuilder/*.js')),
                     (('share/mod/html/js/app/sfzbuilder'), glob('html/js/app/sfzbuilder/*.css')),
+                    (('share/mod/html/js/app/controls'), glob('html/js/app/controls/*.js')),
+                    (('share/mod/html/js/app/controls'), glob('html/js/app/controls/*.css')),
                     (('share/mod/html/js/utils'), glob('html/js/utils/*.js')),
                     (('share/mod/html/js/lib'), glob('html/js/lib/*.js')),
                     (('share/mod/html/js/lib/slick'), glob('html/js/lib/slick/*.js')),

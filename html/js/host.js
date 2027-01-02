@@ -629,6 +629,11 @@ $('document').ready(function() {
             return
         }
 
+        if (cmd == "controls_changed") {
+            desktop.controlsBox.controlsBox('changed', data)
+            return
+        }
+
         // Follows edits from every client, the pedal included; finishLoading applies it after a load.
         if (cmd == "pedalboard_edited") {
             modified = parseInt(data) != 0
