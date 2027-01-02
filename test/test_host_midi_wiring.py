@@ -216,6 +216,44 @@ class HostMidiWiringTest(unittest.TestCase):
         h.reconcile_jack_audio_ports(captures + ["capture_3", "capture_4"], playbacks)
         self.assertEqual(self.msgs, [])
 
+    def test_backend_publication_refreshes_and_repairs_the_live_layout(self):
+        h = self.host
+        h.jack_backend_identity = None
+        h.jack_hw_capture_prefix = "system:capture_"
+        h.audioportsIn = ["capture_1", "capture_2"]
+        h.audioportsOut = ["playback_1", "playback_2"]
+        self.board("/live", [], [("capture_3", "synth/in")])
+        self.load("/live", "synth")
+        self.msgs[:] = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "jack-backend")
+
+            def publish(restart_needed):
+                with open(path + ".tmp", "w") as handle:
+                    handle.write("CAPTURE=4\nPLAYBACK=2\n" + restart_needed)
+                os.replace(path + ".tmp", path)
+                h.refresh_jack_audio_ports(path)
+
+            publish("")
+            publish("RESTART_NEEDED=1\n")
+            self.assertEqual(self.msgs, [])
+            publish("RESTART_NEEDED=0\n")
+            self.assertEqual(self.msgs[-1], "connect /graph/capture_3 /graph/synth/in")
+
+            instance = h.mapper.get_id_without_creating("/graph/synth")
+            edge = ("system:capture_3", "effect_%d:in" % instance)
+            self.assertIn(edge, self.jack.edges)
+            self.msgs[:] = []
+
+            # A down/up switch between stats ticks can drop a cable without a layout delta.
+            self.jack.edges.remove(edge)
+            h.refresh_jack_audio_ports(path)
+            self.assertNotIn(edge, self.jack.edges)
+            publish("RESTART_NEEDED=0\n")
+            self.assertIn(edge, self.jack.edges)
+            self.assertEqual(self.msgs, [])
+
     def test_input_only_device_replugged_twice_keeps_its_wiring(self):
         self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
         self.jack.ports["system:midi_capture_2"] = (LK, False)
