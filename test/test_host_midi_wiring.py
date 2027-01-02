@@ -172,6 +172,50 @@ class HostMidiWiringTest(unittest.TestCase):
         self.assertIn("connect system:capture_1 effect_%d:in" % instance, sent)
         self.assertCountEqual(self.saved()[1], arcs)
 
+    def test_audio_layout_changes_without_reloading_the_board(self):
+        h = self.host
+        h.audioportsIn = ["capture_1", "capture_2", "audio_from_slave_1"]
+        h.audioportsOut = ["playback_1", "playback_2"]
+        h.jack_hw_capture_prefix = "system:capture_"
+        self.board("/live", [], [("capture_1", "synth/in")])
+        self.load("/live", "synth")
+        self.msgs[:] = []
+
+        captures = ["capture_1", "capture_2"]
+        playbacks = ["playback_1", "playback_2"]
+        h.reconcile_jack_audio_ports(captures + ["capture_3", "capture_4"], playbacks)
+        self.assertEqual(self.msgs, [
+            "add_hw_port /graph/capture_3 audio 0 Capture_3 3",
+            "add_hw_port /graph/capture_4 audio 0 Capture_4 4",
+        ])
+
+        extra = ("/graph/capture_3", "/graph/synth/in")
+        h.send_modified = lambda msg, callback, **kwargs: callback(True)
+        h.connect(*extra, callback=lambda ok: self.assertTrue(ok))
+        h.pedalboard_edited = True
+        self.msgs[:] = []
+
+        h.reconcile_jack_audio_ports(captures, playbacks)
+        self.assertEqual(self.msgs, [
+            "disconnect %s %s" % extra,
+            "remove_hw_port /graph/capture_3",
+            "remove_hw_port /graph/capture_4",
+        ])
+        self.assertTrue(h.pedalboard_edited)
+        self.assertCountEqual(self.saved()[1], [("capture_1", "synth/in"), ("capture_3", "synth/in")])
+
+        h.pedalboard_edited = False
+        self.msgs[:] = []
+        h.reconcile_jack_audio_ports(captures + ["capture_3", "capture_4"], playbacks)
+        self.assertEqual(self.msgs[-1], "connect %s %s" % extra)
+        instance = h.mapper.get_id_without_creating("/graph/synth")
+        self.assertIn(("system:capture_3", "effect_%d:in" % instance), self.jack.edges)
+        self.assertFalse(h.pedalboard_edited)
+        self.assertIn("audio_from_slave_1", h.audioportsIn)
+        self.msgs[:] = []
+        h.reconcile_jack_audio_ports(captures + ["capture_3", "capture_4"], playbacks)
+        self.assertEqual(self.msgs, [])
+
     def test_input_only_device_replugged_twice_keeps_its_wiring(self):
         self.board("/synth", [("midi_capture_2", LK)], [("midi_capture_2", "synth/in")])
         self.jack.ports["system:midi_capture_2"] = (LK, False)

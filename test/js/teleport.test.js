@@ -95,6 +95,33 @@ function makeJack($, parent, fromPort, toPort) {
     return { jack, output, input }
 }
 
+test('an audio cable restored by the host does not mark the board edited', async () => {
+    const { ctx, el, $ } = loadPedalboard()
+    const w = ctx.window
+    const ready = new Promise((resolve) => {
+        w.WebSocket = class {
+            constructor() { resolve() }
+        }
+    })
+    w.desktop = { pedalboard: el }
+    ctx.load('js/host.js')
+    await ready
+    w.pb_loading = false
+
+    const source = '/graph/capture_3'
+    const target = '/graph/plugin/in'
+    const { jack, output } = makeJack($, el, source, target)
+    jack.appendTo(output).data('connected', false)
+    let edits = 0
+    el.on('modified', () => { edits += 1 })
+
+    w.ws.onmessage({ data: `connect ${source} ${target}` })
+
+    assert.equal(el.data('connectionManager').connected(source, target), true)
+    assert.equal(edits, 0)
+    w.close()
+})
+
 test('teleportSerialise keeps only ports whose cable is live', () => {
     const w = loadTeleportHelpers()
     const map = w.teleportSerialise(
